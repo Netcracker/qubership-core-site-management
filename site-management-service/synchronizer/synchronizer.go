@@ -1277,14 +1277,7 @@ func (s *Synchronizer) upsertTenantFromTM(ctx context.Context, tenant tm.Tenant)
 	}
 
 	if isActive {
-		tenantFromBase, err0 := s.FindByTenantId(ctx, tenant.ObjectId, "", false, true)
-		if err0 != nil {
-			logger.InfoC(ctx, "Searching of tenant with id %v finished with error %+v", tenant.ObjectId, err0)
-			tenantToUpdate.Sites[defaultNamespace] = make(map[string]domain.AddressList, 0)
-		} else {
-			logger.DebugC(ctx, "Tenant from base %+v", tenantFromBase)
-			tenantToUpdate.Sites = tenantFromBase.Sites
-		}
+		tenantToUpdate.Sites = s.activeTenantSites(ctx, tenant)
 	}
 
 	if err := s.Upsert(ctx, tenantToUpdate); err != nil {
@@ -1292,6 +1285,23 @@ func (s *Synchronizer) upsertTenantFromTM(ctx context.Context, tenant tm.Tenant)
 		return errors.New(err)
 	}
 	return nil
+}
+
+// activeTenantSites returns the sites to store for an active tenant received.
+// The baseline keeps the sites it already stores for the tenant; a composite satellite keeps its own routes and
+// drops the hosts of the baseline domain, which the baseline owns (see satelliteSites).
+func (s *Synchronizer) activeTenantSites(ctx context.Context, tenant tm.Tenant) domain.Sites {
+	if s.compositeSatelliteMode {
+		return s.satelliteSites(ctx, tenant)
+	}
+
+	tenantFromBase, err := s.FindByTenantId(ctx, tenant.ObjectId, "", false, true)
+	if err != nil {
+		logger.InfoC(ctx, "Searching of tenant with id %v finished with error %+v", tenant.ObjectId, err)
+		return domain.Sites{defaultNamespace: make(map[string]domain.AddressList, 0)}
+	}
+	logger.DebugC(ctx, "Tenant from base %+v", tenantFromBase)
+	return tenantFromBase.Sites
 }
 
 func (s *Synchronizer) SyncTenantsWithTM(ctx context.Context, tenantEvent tm.TenantWatchEvent) error {
