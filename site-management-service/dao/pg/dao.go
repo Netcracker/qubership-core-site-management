@@ -132,9 +132,8 @@ func (v *RouteManagerDao) Upsert(ctx context.Context, data domain.TenantDns) err
 			}
 			if rows, rowsErr := result.RowsAffected(); rowsErr == nil && rows == 0 {
 				logger.InfoC(ctx, "Tenant %s was deleted during the update, insert it again", data.TenantId)
-				if _, err := db.NewInsert().Model(&data).Exec(ctx); err != nil {
-					return nil, err
-				}
+				_, err = db.NewInsert().Model(&data).Exec(ctx)
+				return nil, err
 			}
 		} else if err == sql.ErrNoRows { // Insert
 			if _, err := db.NewInsert().Model(&data).Exec(ctx); err != nil {
