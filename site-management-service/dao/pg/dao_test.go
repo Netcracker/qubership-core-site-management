@@ -27,6 +27,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMain(m *testing.M) {
@@ -321,6 +322,52 @@ func (suite *DaoTestSuit) TestFindAllHosts() {
 	assert.NotNil(suite.T(), set)
 	assert.True(suite.T(), set.Contains("host"))
 	defer truncateTables(dao.pgClient, suite.ctx)
+}
+
+// A removed tenant is restored while the cleanup of removed tenants deletes it. The restoring upsert has already read
+// the row when the delete takes the row lock, so its update waits and then matches no row. The tenant must not be lost.
+func (suite *DaoTestSuit) TestUpsert_RowDeletedBetweenSelectAndUpdate_TenantIsInserted() {
+	pgClient := suite.createPgClientForTest()
+	dao := NewRouteManager(pgClient)
+	db, err := pgClient.GetBunDb(suite.ctx)
+	assert.Nil(suite.T(), err)
+	tenantId := "tenant-race"
+	assert.Nil(suite.T(), dao.SaveTenant(suite.ctx, &domain.TenantDns{TenantId: tenantId, Removed: true}))
+	defer truncateTables(dao.pgClient, suite.ctx)
+
+	// the cleanup deletes the removed tenant and keeps its transaction open, so the row stays locked
+	tx, err := db.BeginTx(suite.ctx, nil)
+	assert.Nil(suite.T(), err)
+	_, err = tx.NewDelete().Model(&domain.TenantDns{TenantId: tenantId}).WherePK().Where("removed = ?", true).Exec(suite.ctx)
+	assert.Nil(suite.T(), err)
+
+	// the restoring upsert reads the row, which is still visible, and its update waits for the row lock
+	upsertDone := make(chan error, 1)
+	go func() {
+		upsertDone <- dao.Upsert(suite.ctx, domain.TenantDns{TenantId: tenantId, Active: true, Removed: false})
+	}()
+	waitingForLock := func() bool {
+		var waiting int
+		row := db.QueryRowContext(suite.ctx, "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()")
+		return row.Scan(&waiting) == nil && waiting > 0
+	}
+	assert.Eventually(suite.T(), waitingForLock, 10*time.Second, 20*time.Millisecond, "the update did not wait for the row lock")
+
+	// the delete commits, so the waiting update finds no row
+	assert.Nil(suite.T(), tx.Commit())
+	select {
+	case upsertErr := <-upsertDone:
+		assert.Nil(suite.T(), upsertErr)
+	case <-time.After(10 * time.Second):
+		suite.T().Fatal("the upsert did not finish")
+	}
+
+	actualTenant, getErr := dao.FindByTenantId(suite.ctx, tenantId)
+	assert.Nil(suite.T(), getErr, "the tenant must exist after the upsert")
+	if getErr == nil {
+		assert.True(suite.T(), actualTenant.Active)
+		assert.False(suite.T(), actualTenant.Removed)
+	}
 }
 
 func (suite *DaoTestSuit) createPgClientForTest() pgdbaas.PgClient {
