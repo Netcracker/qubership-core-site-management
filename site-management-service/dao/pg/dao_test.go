@@ -26,7 +26,9 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestMain(m *testing.M) {
@@ -321,6 +323,113 @@ func (suite *DaoTestSuit) TestFindAllHosts() {
 	assert.NotNil(suite.T(), set)
 	assert.True(suite.T(), set.Contains("host"))
 	defer truncateTables(dao.pgClient, suite.ctx)
+}
+
+// Concurrent upserts of a tenant that does not exist yet must not fail with a duplicate key or concurrent
+// modification error: the single INSERT ... ON CONFLICT statement resolves the conflict atomically.
+func (suite *DaoTestSuit) TestUpsert_ConcurrentUpsertsOfANewTenant_NoError() {
+	pgClient := suite.createPgClientForTest()
+	dao := NewRouteManager(pgClient)
+	defer truncateTables(dao.pgClient, suite.ctx)
+	tenantId := "tenant-concurrent-upsert"
+	const goroutines = 8
+
+	start := make(chan struct{})
+	errs := make(chan error, goroutines)
+	var wg sync.WaitGroup
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errs <- dao.Upsert(suite.ctx, domain.TenantDns{
+				TenantId:   tenantId,
+				TenantName: fmt.Sprintf("tenant-%d", i),
+				Active:     true,
+				Removed:    false,
+			})
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	for upsertErr := range errs {
+		assert.Nil(suite.T(), upsertErr)
+	}
+
+	db, err := pgClient.GetBunDb(suite.ctx)
+	suite.Require().NoError(err)
+	rows, countErr := db.NewSelect().Model((*domain.TenantDns)(nil)).
+		Where("tenant_id = ?", tenantId).Count(suite.ctx)
+	assert.Nil(suite.T(), countErr)
+	assert.Equal(suite.T(), int64(1), rows, "the concurrent upserts must leave exactly one row")
+
+	actualTenant, getErr := dao.FindByTenantId(suite.ctx, tenantId)
+	assert.Nil(suite.T(), getErr, "the tenant must exist after the concurrent upserts")
+	if getErr == nil {
+		assert.True(suite.T(), actualTenant.Active)
+		assert.False(suite.T(), actualTenant.Removed)
+	}
+}
+
+// A database error during the upsert is returned to the caller instead of being swallowed.
+func (suite *DaoTestSuit) TestUpsert_ExecErrorIsReturned() {
+	sqlDB, err := sql.Open("pgx", "postgres://127.0.0.1:1/none?connect_timeout=1")
+	suite.Require().NoError(err)
+	defer sqlDB.Close()
+	dao := NewRouteManager(stubPgClient{db: bun.NewDB(sqlDB, pgdialect.New())})
+
+	upsertErr := dao.Upsert(suite.ctx, domain.TenantDns{TenantId: "tenant-1", Active: true})
+
+	assert.Error(suite.T(), upsertErr)
+}
+
+// A removed tenant is restored while the cleanup of removed tenants deletes it. The upsert is one
+// INSERT ... ON CONFLICT statement: it waits for the deleting transaction and inserts the tenant after the
+// delete commits, so the restored tenant is not lost.
+func (suite *DaoTestSuit) TestUpsert_RowDeletedWhileUpserting_TenantIsInserted() {
+	pgClient := suite.createPgClientForTest()
+	dao := NewRouteManager(pgClient)
+	db, err := pgClient.GetBunDb(suite.ctx)
+	assert.Nil(suite.T(), err)
+	tenantId := "tenant-race"
+	assert.Nil(suite.T(), dao.SaveTenant(suite.ctx, &domain.TenantDns{TenantId: tenantId, Removed: true}))
+	defer truncateTables(dao.pgClient, suite.ctx)
+
+	// the cleanup deletes the removed tenant and keeps its transaction open, so the row stays locked
+	tx, err := db.BeginTx(suite.ctx, nil)
+	assert.Nil(suite.T(), err)
+	_, err = tx.NewDelete().Model(&domain.TenantDns{TenantId: tenantId}).WherePK().Where("removed = ?", true).Exec(suite.ctx)
+	assert.Nil(suite.T(), err)
+
+	// the restoring upsert conflicts with the row that is still visible and waits for the delete transaction
+	upsertDone := make(chan error, 1)
+	go func() {
+		upsertDone <- dao.Upsert(suite.ctx, domain.TenantDns{TenantId: tenantId, Active: true, Removed: false})
+	}()
+	waitingForLock := func() bool {
+		var waiting int
+		row := db.QueryRowContext(suite.ctx, "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()")
+		return row.Scan(&waiting) == nil && waiting > 0
+	}
+	assert.Eventually(suite.T(), waitingForLock, 10*time.Second, 20*time.Millisecond, "the upsert did not wait for the delete transaction")
+
+	// the delete commits, so the waiting upsert inserts the restored tenant
+	assert.Nil(suite.T(), tx.Commit())
+	select {
+	case upsertErr := <-upsertDone:
+		assert.Nil(suite.T(), upsertErr)
+	case <-time.After(10 * time.Second):
+		suite.T().Fatal("the upsert did not finish")
+	}
+
+	actualTenant, getErr := dao.FindByTenantId(suite.ctx, tenantId)
+	assert.Nil(suite.T(), getErr, "the tenant must exist after the upsert")
+	if getErr == nil {
+		assert.True(suite.T(), actualTenant.Active)
+		assert.False(suite.T(), actualTenant.Removed)
+	}
 }
 
 func (suite *DaoTestSuit) createPgClientForTest() pgdbaas.PgClient {
