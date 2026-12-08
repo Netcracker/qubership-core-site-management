@@ -122,18 +122,12 @@ func (v *RouteManagerDao) SaveTenant(ctx context.Context, tenant *domain.TenantD
 func (v *RouteManagerDao) Upsert(ctx context.Context, data domain.TenantDns) error {
 	logger.InfoC(ctx, "Upsert routes: %s", &data)
 	_, err := v.usingDB(ctx, func(db *bun.DB) (interface{}, error) {
-		tenantDns := &domain.TenantDns{TenantId: data.TenantId}
-		err := db.NewSelect().Model(tenantDns).WherePK().Scan(ctx)
-		if err == nil { // Update
-			if _, err := db.NewUpdate().Model(&data).WherePK().Exec(ctx); err != nil {
-				logger.ErrorC(ctx, "Error during Update %+v", err.Error())
-				return nil, err
-			}
-		} else if err == sql.ErrNoRows { // Insert
-			if _, err := db.NewInsert().Model(&data).Exec(ctx); err != nil {
-				return nil, err
-			}
-		} else {
+		_, err := db.NewInsert().
+			Model(&data).
+			On("CONFLICT (tenant_id) DO UPDATE").
+			Exec(ctx)
+		if err != nil {
+			logger.ErrorC(ctx, "Error during route upsert: %v", err)
 			return nil, err
 		}
 
