@@ -35,13 +35,13 @@ func TestProcessSynchronization_TenantRestoredDuringRouteDeletion_KeepsRowAndGet
 		tenantId  = "restored-tenant"
 		service   = "frontend"
 		host      = "restored.example.com"
-		routesUrl = "http://internal-gateway:8080/api/v2/paas-mediation/namespaces/test-namespace/routes"
+		routesUrl = "http://paas-mediation:8080/api/v2/namespaces/test-namespace/routes"
 	)
 	dao := pg.NewRouteManager(newMigratedPgClient(t, ctx))
 	require.NoError(t, dao.SaveTenant(ctx, &domain.TenantDns{TenantId: tenantId, Active: true, Removed: true}))
 
 	var createdHosts []string
-	gateway, err := url.Parse("http://internal-gateway:8080")
+	gateway, err := url.Parse("http://paas-mediation:8080")
 	require.NoError(t, err)
 	paasClient := pmClient.NewTestPaasMediationClientWithCaches(gateway, namespace, &pmClient.TestHTTPExecutor{
 		StatusCode:     fasthttp.StatusOK,

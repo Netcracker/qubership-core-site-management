@@ -54,7 +54,7 @@ type (
 	}
 
 	PaasMediationClient struct {
-		InternalGatewayAddress         *url.URL
+		PaasMediationAddress           *url.URL
 		Namespace                      string
 		cache                          *CompositeCache
 		httpExecutor                   httpExecutor
@@ -131,12 +131,12 @@ func init() {
 	logger = logging.GetLogger("paasMediationClient")
 }
 
-func NewClient(ctx context.Context, internalGatewayAddress *url.URL, namespace string, enableGatewayRoutes bool) *PaasMediationClient {
-	if internalGatewayAddress == nil {
-		panic(fmt.Sprintf("Parameters \"internalGatewayAddress\" and \"idpAddress\" can not be empty!"))
+func NewClient(ctx context.Context, paasMediationAddress *url.URL, namespace string, enableGatewayRoutes bool) *PaasMediationClient {
+	if paasMediationAddress == nil {
+		panic(fmt.Sprintf("Parameter \"paasMediationAddress\" can not be empty!"))
 	}
 	client := &PaasMediationClient{
-		InternalGatewayAddress:         internalGatewayAddress,
+		PaasMediationAddress:           paasMediationAddress,
 		Namespace:                      namespace,
 		enableGatewayApiRoutesWatching: enableGatewayRoutes,
 	}
@@ -504,16 +504,17 @@ func convertGRPCRoutes(routes []gatewayv1.GRPCRoute) []domain.Route {
 	return result
 }
 
-// Build paas mediation url.
+// Build paas mediation url addressed directly at the service, not through internal-gateway.
+// The gateway route prefix /paas-mediation is stripped on the service itself.
 // Url can be the following types:
-// 1) {paas mediation host}/api/v1/namespaces/{namespace}/{resources type}
-// 2) {paas mediation host}/api/v1/namespaces/{namespace}/{resources type}/{resource name}
+// 1) {paas mediation host}/api/v2/namespaces/{namespace}/{resources type}
+// 2) {paas mediation host}/api/v2/namespaces/{namespace}/{resources type}/{resource name}
 // Required parameters: namespace and resourceType. Optional parameter: resourceName
 func (c *PaasMediationClient) buildUrl(ctx context.Context, namespace, resourceType, resourceName string) (string, error) {
 	if namespace == "" || resourceType == "" {
 		return "", fmt.Errorf("namespace and resourceType parameters can not be empty")
 	}
-	requestedUrl := fmt.Sprintf("%s/api/v2/paas-mediation/namespaces/%s/%s", c.InternalGatewayAddress, namespace, resourceType)
+	requestedUrl := fmt.Sprintf("%s/api/v2/namespaces/%s/%s", c.PaasMediationAddress, namespace, resourceType)
 	if resourceName != "" {
 		requestedUrl += "/" + resourceName
 	}
@@ -578,10 +579,10 @@ func (c *PaasMediationClient) GetAllRoutesFromCurrentNamespace(ctx context.Conte
 }
 
 func (c *PaasMediationClient) createWebSocketClientsForRoutesInNamespace(ctx context.Context, namespace string, channel *chan []byte) {
-	CreateWebSocketClient(ctx, channel, c.InternalGatewayAddress.Host, namespace, routesString)
+	CreateWebSocketClient(ctx, channel, c.PaasMediationAddress, namespace, routesString)
 	if c.enableGatewayApiRoutesWatching {
-		CreateWebSocketClientWithAdapter(ctx, channel, c.InternalGatewayAddress.Host, namespace, httpRoutesString, httpRouteAdapter)
-		CreateWebSocketClientWithAdapter(ctx, channel, c.InternalGatewayAddress.Host, namespace, grpcRoutesString, grpcRouteAdapter)
+		CreateWebSocketClientWithAdapter(ctx, channel, c.PaasMediationAddress, namespace, httpRoutesString, httpRouteAdapter)
+		CreateWebSocketClientWithAdapter(ctx, channel, c.PaasMediationAddress, namespace, grpcRoutesString, grpcRouteAdapter)
 	}
 }
 
@@ -654,7 +655,7 @@ func (c *PaasMediationClient) GetServices(ctx context.Context, namespace string)
 	if !ok {
 		logger.WarnC(ctx, "Namespace %s was not found in cache, trying to get services from paas-mediation service", namespace)
 		c.cache.servicesCache.mutex.RUnlock()
-		CreateWebSocketClient(ctx, &c.cache.servicesCache.bus, c.InternalGatewayAddress.Host, namespace, servicesString)
+		CreateWebSocketClient(ctx, &c.cache.servicesCache.bus, c.PaasMediationAddress, namespace, servicesString)
 		for i := 0; ; i++ {
 			time.Sleep(sleepInit)
 			c.cache.servicesCache.mutex.RLock()
@@ -710,7 +711,7 @@ func (c *PaasMediationClient) GetConfigMaps(ctx context.Context, namespace strin
 	if !ok {
 		logger.WarnC(ctx, "Namespace %s was not found in cache, trying to get ConfigMaps from paas-mediation service", namespace)
 		c.cache.configMapsCache.mutex.RUnlock()
-		CreateWebSocketClient(ctx, &c.cache.configMapsCache.bus, c.InternalGatewayAddress.Host, namespace, configmapsString)
+		CreateWebSocketClient(ctx, &c.cache.configMapsCache.bus, c.PaasMediationAddress, namespace, configmapsString)
 		for i := 0; ; i++ {
 			time.Sleep(sleepInit)
 			c.cache.configMapsCache.mutex.RLock()
@@ -1096,7 +1097,7 @@ func (c *PaasMediationClient) initServicesCache(ctx context.Context, ch chan *Se
 	}
 
 	channel := make(chan []byte, 50)
-	CreateWebSocketClient(ctx, &channel, c.InternalGatewayAddress.Host, c.Namespace, servicesString)
+	CreateWebSocketClient(ctx, &channel, c.PaasMediationAddress, c.Namespace, servicesString)
 
 	servicesCache := ServicesCache{
 		mutex:     newMutex,
@@ -1123,7 +1124,7 @@ func (c *PaasMediationClient) initConfigMapsCache(ctx context.Context, ch chan *
 	}
 
 	channel := make(chan []byte, 50)
-	CreateWebSocketClient(ctx, &channel, c.InternalGatewayAddress.Host, c.Namespace, configmapsString)
+	CreateWebSocketClient(ctx, &channel, c.PaasMediationAddress, c.Namespace, configmapsString)
 
 	configMapsCache := ConfigMapsCache{
 		mutex:      newMutex,

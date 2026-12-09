@@ -341,7 +341,7 @@ func paasMediationServer(t *testing.T, acceptedAuth string) (url.URL, *[]http.He
 	t.Cleanup(server.Close)
 	serverURL, err := url.Parse(server.URL)
 	assert.NoError(t, err)
-	return url.URL{Scheme: "ws", Host: serverURL.Host, Path: "/watchapi/v2/paas-mediation/namespaces/test-namespace/routes"}, &gotHeaders
+	return url.URL{Scheme: "ws", Host: serverURL.Host, Path: "/watchapi/v2/namespaces/test-namespace/routes"}, &gotHeaders
 }
 
 func newExecutor(t *testing.T, mode security.M2MAuthMode) *defaultWebsocketExecutor {
