@@ -23,7 +23,6 @@ import (
 	"github.com/netcracker/qubership-core-lib-go-rest-utils/v2/consul-propertysource"
 	routeregistration "github.com/netcracker/qubership-core-lib-go-rest-utils/v2/route-registration"
 	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
-	constants "github.com/netcracker/qubership-core-lib-go/v3/const"
 	"github.com/netcracker/qubership-core-lib-go/v3/logging"
 	"github.com/netcracker/qubership-core-lib-go/v3/serviceloader"
 	"github.com/netcracker/qubership-core-site-management/site-management-service/v2/composite"
@@ -82,14 +81,14 @@ func RunService() {
 	routerDao := pg.NewRouteManager(pgClient)
 
 	platformHostname := configloader.GetKoanf().String("cloud.public.host")
-	internalGatewayAddress, err := getGatewayUrl()
+	paasMediationAddress, err := getPaasMediationUrl()
 	if err != nil {
-		logger.Panicf("Error occurred while parsing internal Gateway URL: %v", err)
+		logger.Panicf("Error occurred while parsing paas-mediation URL: %v", err)
 	}
 	namespace := configloader.GetKoanf().MustString(microserviceNamespaceConfigKey)
 	gatewaySystemType := strings.ToLower(configloader.GetKoanf().String(gatewaySystemTypeConfigKey))
 	enableGatewayApiRoutesWatching := strings.Contains(gatewaySystemType, "gateway-api-default")
-	pmClient := paasMediationClient.NewClient(ctx, internalGatewayAddress, namespace, enableGatewayApiRoutesWatching)
+	pmClient := paasMediationClient.NewClient(ctx, paasMediationAddress, namespace, enableGatewayApiRoutesWatching)
 
 	mailSender, err := messaging.NewMailSender(ctx)
 	if err != nil {
@@ -214,8 +213,10 @@ func registerShutdownHook(hook func()) {
 	}()
 }
 
-func getGatewayUrl() (*url.URL, error) {
-	return url.Parse(configloader.GetOrDefaultString("apigateway.internal.url", constants.DefaultHttpGatewayUrl))
+const defaultPaasMediationURL = "http://paas-mediation:8080"
+
+func getPaasMediationUrl() (*url.URL, error) {
+	return url.Parse(configloader.GetOrDefaultString("paas.mediation.address", defaultPaasMediationURL))
 }
 
 // added in order to save backport compatibility with releases 6.42 and below

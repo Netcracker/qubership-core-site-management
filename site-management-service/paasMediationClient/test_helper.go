@@ -10,7 +10,7 @@ import (
 )
 
 type TestHTTPExecutor struct {
-	StatusCode int
+	StatusCode     int
 	StatusByMethod map[string]int
 	// OnRequest, when set, is called with every request before the response is built.
 	OnRequest func(method, url string, body []byte)
@@ -35,9 +35,9 @@ func NewTestPaasMediationClientWithCaches(gateway *url.URL, namespace string, ex
 	routesMap := make(map[string]domain.Route)
 	servicesMap := make(map[string]domain.Service)
 	return &PaasMediationClient{
-		Namespace:              namespace,
-		InternalGatewayAddress: gateway,
-		httpExecutor:           executor,
+		Namespace:            namespace,
+		PaasMediationAddress: gateway,
+		httpExecutor:         executor,
 		cache: &CompositeCache{
 			routesCache: &RoutesCache{
 				mutex:  &sync.RWMutex{},
