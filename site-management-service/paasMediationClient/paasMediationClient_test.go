@@ -909,3 +909,54 @@ func filterPaths(all []string, watch bool) []string {
 	}
 	return result
 }
+
+func TestRetryDelay_GrowsFromShortPauseAndIsCapped(t *testing.T) {
+	assert.Equal(t, 200*time.Millisecond, retryDelay(0))
+	assert.Equal(t, 400*time.Millisecond, retryDelay(1))
+	assert.Equal(t, 800*time.Millisecond, retryDelay(2))
+	assert.Equal(t, 1600*time.Millisecond, retryDelay(3))
+	assert.Equal(t, 3200*time.Millisecond, retryDelay(4))
+	assert.Equal(t, retryMaxDelay, retryDelay(5))
+	assert.Equal(t, retryMaxDelay, retryDelay(1000))
+}
+
+func TestRetryDelay_TotalWaitKeepsAboutOneMinuteBudget(t *testing.T) {
+	var total time.Duration
+	for i := 0; i < attempts-1; i++ {
+		total += retryDelay(i)
+	}
+	assert.GreaterOrEqual(t, total, 55*time.Second)
+	assert.LessOrEqual(t, total, 70*time.Second)
+}
+
+// flakyHttpExecutor answers 503 until failures are used up, then 200 with an empty list.
+type flakyHttpExecutor struct {
+	failures int
+	calls    int
+}
+
+func (e *flakyHttpExecutor) doRequest(_ context.Context, _ string, _ string, _ []byte) (*fasthttp.Response, error) {
+	e.calls++
+	resp := fasthttp.AcquireResponse()
+	if e.calls <= e.failures {
+		resp.SetStatusCode(fasthttp.StatusServiceUnavailable)
+		return resp, nil
+	}
+	resp.SetStatusCode(fasthttp.StatusOK)
+	resp.SetBody([]byte("[]"))
+	return resp, nil
+}
+
+func TestPerformRequestWithRetry_RecoversQuicklyAfterShortOutage(t *testing.T) {
+	executor := &flakyHttpExecutor{failures: 2}
+	client := &PaasMediationClient{httpExecutor: executor}
+	var result []domain.Route
+
+	start := time.Now()
+	err := client.performRequestWithRetry(context.Background(), "http://paas-mediation:8080/x", fasthttp.MethodGet, nil, fasthttp.StatusOK, &result)
+
+	assert.NoError(t, err)
+	assert.Equal(t, 3, executor.calls)
+	// two failures cost 200ms + 400ms; a fixed 5s pause would have taken 10s
+	assert.Less(t, time.Since(start), 3*time.Second)
+}
