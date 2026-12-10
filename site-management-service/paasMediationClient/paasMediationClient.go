@@ -87,10 +87,11 @@ const (
 	servicesString           string = "services"
 	ProjectTypeConfigMapName string = "baseline-version"
 	TMConfigsConfigmapName   string = "tenant-manager-configs"
-	attempts                 int    = 12
+	attempts                 int    = 17
 	attemptsWs               int    = 10
 	attemptsInit             int    = 5
-	period                          = 5 * time.Second
+	retryInitialDelay               = 200 * time.Millisecond
+	retryMaxDelay                   = 5 * time.Second
 	sleepWs                         = 2 * time.Minute
 	sleepInit                       = 1 * time.Second
 )
@@ -1021,9 +1022,22 @@ func (c *PaasMediationClient) performRequestWithRetry(ctx context.Context, url, 
 			return nil
 		}
 		logger.ErrorC(ctx, "Error occurred getting resource %s, attempt %v/%v : %s", url, i, attempts, err)
-		time.Sleep(period)
+		if i > 1 {
+			time.Sleep(retryDelay(attempts - i))
+		}
 	}
 	return err
+}
+
+// retryDelay is the pause after the failed attempt number failedAttempts (0-based): it starts at retryInitialDelay,
+// doubles on every failure and never exceeds retryMaxDelay. A short first pause lets a restarted paas-mediation be
+// picked up almost immediately instead of waiting out a fixed interval.
+func retryDelay(failedAttempts int) time.Duration {
+	delay := retryInitialDelay
+	for i := 0; i < failedAttempts && delay < retryMaxDelay; i++ {
+		delay *= 2
+	}
+	return min(delay, retryMaxDelay)
 }
 
 func (c *PaasMediationClient) decodeResponseBody(ctx context.Context, body []byte, responseBody interface{}) error {
