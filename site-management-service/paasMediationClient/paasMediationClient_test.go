@@ -3,14 +3,21 @@ package paasMediationClient
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
+	"github.com/netcracker/qubership-core-lib-go/v3/security"
 	"github.com/netcracker/qubership-core-site-management/site-management-service/v2/paasMediationClient/domain"
 	. "github.com/smarty/assertions"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -813,4 +820,92 @@ func TestGetRoutesWithoutCache_WithoutGatewayApiRoutesWatching(t *testing.T) {
 		}
 	}
 	assert.False(t, foundGRPC, "gRPC route should NOT be present when flag is disabled")
+}
+
+// fakePaasMediation serves empty resource lists over HTTP and accepts websocket watches on the paths the client
+// uses when it addresses paas-mediation directly, i.e. without the internal-gateway /paas-mediation prefix.
+func fakePaasMediation(t *testing.T) (*url.URL, func() []string) {
+	var mu sync.Mutex
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		if strings.HasPrefix(r.URL.Path, "/watchapi/") {
+			conn, err := (&websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}).Upgrade(w, r, nil)
+			if err == nil {
+				defer conn.Close()
+				_, _, _ = conn.ReadMessage()
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+	}))
+	t.Cleanup(server.Close)
+	base, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	return base, func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), paths...) }
+}
+
+func newDirectClient(t *testing.T, enableGatewayRoutes bool) (*PaasMediationClient, func() []string) {
+	t.Setenv(security.M2MAuthModeEnv, string(security.M2MAuthModeLegacy))
+	configloader.Init(configloader.EnvPropertySource())
+	base, paths := fakePaasMediation(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	return NewClient(ctx, base, "test-namespace", enableGatewayRoutes), paths
+}
+
+func TestNewClient_PanicsWithoutAddress(t *testing.T) {
+	assert.Panics(t, func() { NewClient(context.Background(), nil, "test-namespace", false) })
+}
+
+func TestNewClient_RequestsPaasMediationWithoutGatewayPrefix(t *testing.T) {
+	client, paths := newDirectClient(t, true)
+
+	assert.NotNil(t, client.cache)
+	assert.Equal(t, "test-namespace", client.Namespace)
+	assert.ElementsMatch(t, []string{
+		"/api/v2/namespaces/test-namespace/routes",
+		"/api/v2/namespaces/test-namespace/services",
+		"/api/v2/namespaces/test-namespace/configmaps",
+		"/api/v2/namespaces/test-namespace/gateway/httproutes",
+		"/api/v2/namespaces/test-namespace/gateway/grpcroutes",
+	}, httpPaths(paths()))
+	assert.Eventually(t, func() bool {
+		return len(watchPaths(paths())) == 5
+	}, 5*time.Second, 50*time.Millisecond)
+	assert.ElementsMatch(t, []string{
+		"/watchapi/v2/namespaces/test-namespace/routes",
+		"/watchapi/v2/namespaces/test-namespace/gateway/httproutes",
+		"/watchapi/v2/namespaces/test-namespace/gateway/grpcroutes",
+		"/watchapi/v2/namespaces/test-namespace/services",
+		"/watchapi/v2/namespaces/test-namespace/configmaps",
+	}, watchPaths(paths()))
+}
+
+func TestGetServicesAndConfigMaps_UnknownNamespaceStartsWatchAtPaasMediation(t *testing.T) {
+	client, paths := newDirectClient(t, false)
+
+	_, err := client.GetServices(context.Background(), "other-namespace")
+	assert.Error(t, err)
+	_, err = client.GetConfigMaps(context.Background(), "other-namespace")
+	assert.Error(t, err)
+
+	assert.Contains(t, watchPaths(paths()), "/watchapi/v2/namespaces/other-namespace/services")
+	assert.Contains(t, watchPaths(paths()), "/watchapi/v2/namespaces/other-namespace/configmaps")
+}
+
+func httpPaths(all []string) []string  { return filterPaths(all, false) }
+func watchPaths(all []string) []string { return filterPaths(all, true) }
+
+func filterPaths(all []string, watch bool) []string {
+	var result []string
+	for _, p := range all {
+		if strings.HasPrefix(p, "/watchapi/") == watch {
+			result = append(result, p)
+		}
+	}
+	return result
 }
