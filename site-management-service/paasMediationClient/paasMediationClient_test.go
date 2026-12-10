@@ -960,3 +960,68 @@ func TestPerformRequestWithRetry_RecoversQuicklyAfterShortOutage(t *testing.T) {
 	// two failures cost 200ms + 400ms; a fixed 5s pause would have taken 10s
 	assert.Less(t, time.Since(start), 3*time.Second)
 }
+
+// slowHttpExecutor answers every request with an empty list after delay, or with 404 for the urls in notFound.
+type slowHttpExecutor struct {
+	delay    time.Duration
+	notFound map[string]bool
+	mu       sync.Mutex
+	urls     []string
+}
+
+func (e *slowHttpExecutor) doRequest(_ context.Context, url string, _ string, _ []byte) (*fasthttp.Response, error) {
+	e.mu.Lock()
+	e.urls = append(e.urls, url)
+	e.mu.Unlock()
+	time.Sleep(e.delay)
+	resp := fasthttp.AcquireResponse()
+	if e.notFound[url] {
+		resp.SetStatusCode(fasthttp.StatusNotFound)
+		return resp, nil
+	}
+	resp.SetStatusCode(fasthttp.StatusOK)
+	resp.SetBody([]byte("[]"))
+	return resp, nil
+}
+
+func TestGetRoutesWithoutCache_FetchesAllKindsInParallel(t *testing.T) {
+	address, err := url.Parse("http://paas-mediation:8080")
+	require.NoError(t, err)
+	executor := &slowHttpExecutor{delay: 300 * time.Millisecond}
+	client := &PaasMediationClient{PaasMediationAddress: address, httpExecutor: executor, enableGatewayApiRoutesWatching: true}
+
+	start := time.Now()
+	routes, err := client.getRoutesWithoutCache(context.Background(), "test-namespace")
+
+	require.NoError(t, err)
+	assert.Empty(t, routes)
+	assert.ElementsMatch(t, []string{
+		"http://paas-mediation:8080/api/v2/namespaces/test-namespace/routes",
+		"http://paas-mediation:8080/api/v2/namespaces/test-namespace/gateway/httproutes",
+		"http://paas-mediation:8080/api/v2/namespaces/test-namespace/gateway/grpcroutes",
+	}, executor.urls)
+	// three sequential requests would take 900ms
+	assert.Less(t, time.Since(start), 700*time.Millisecond)
+}
+
+func TestGetRoutesWithoutCache_OnlyRoutesWhenGatewayApiDisabled(t *testing.T) {
+	address, err := url.Parse("http://paas-mediation:8080")
+	require.NoError(t, err)
+	executor := &slowHttpExecutor{}
+	client := &PaasMediationClient{PaasMediationAddress: address, httpExecutor: executor}
+
+	_, err = client.getRoutesWithoutCache(context.Background(), "test-namespace")
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"http://paas-mediation:8080/api/v2/namespaces/test-namespace/routes"}, executor.urls)
+}
+
+func TestGetRoutesWithoutCache_RejectsEmptyNamespace(t *testing.T) {
+	address, err := url.Parse("http://paas-mediation:8080")
+	require.NoError(t, err)
+	client := &PaasMediationClient{PaasMediationAddress: address, httpExecutor: &slowHttpExecutor{}}
+
+	_, err = client.getRoutesWithoutCache(context.Background(), "")
+
+	assert.Error(t, err)
+}

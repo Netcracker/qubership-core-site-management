@@ -379,45 +379,67 @@ func syncingCacheInternal(ctx context.Context, cb CommonUpdateStr, sleepWs time.
 	panic("Used all attempts to read channel")
 }
 
+// getRoutesWithoutCache loads routes and, when Gateway API watching is enabled, HTTPRoutes and GRPCRoutes of the
+// namespace. The requests are independent and run in parallel, so an unavailable paas-mediation costs one retry
+// budget instead of one per resource kind.
 func (c *PaasMediationClient) getRoutesWithoutCache(ctx context.Context, namespace string) ([]domain.Route, error) {
 	logger.InfoC(ctx, "Get list of routes from namespace %s", namespace)
-	buildUrl, err := c.buildUrl(ctx, namespace, routesString, "")
-	if err != nil {
-		logger.ErrorC(ctx, "Error occurred while building route list url: %+v", err)
-		return nil, err
-	}
-	routeList := make([]domain.Route, 0)
-	err = c.performRequestWithRetry(ctx, buildUrl, fasthttp.MethodGet, nil, fasthttp.StatusOK, &routeList)
-	if err != nil {
-		return nil, err
-	}
 
+	var routeList []domain.Route
+	var httpRouteList []gatewayv1.HTTPRoute
+	var grpcRouteList []gatewayv1.GRPCRoute
+	type fetch struct {
+		resource string
+		do       func(url string) error
+	}
+	fetches := []fetch{
+		{routesString, func(url string) error {
+			routeList = make([]domain.Route, 0)
+			return c.performRequestWithRetry(ctx, url, fasthttp.MethodGet, nil, fasthttp.StatusOK, &routeList)
+		}},
+	}
 	logger.InfoC(ctx, "Gateway API routes enabled?: %t", c.enableGatewayApiRoutesWatching)
 	if c.enableGatewayApiRoutesWatching {
-		buildUrl, err = c.buildUrl(ctx, namespace, httpRoutesString, "")
+		fetches = append(fetches,
+			fetch{httpRoutesString, func(url string) error {
+				httpRouteList = make([]gatewayv1.HTTPRoute, 0)
+				return c.performRequestWithRetry(ctx, url, fasthttp.MethodGet, nil, fasthttp.StatusOK, &httpRouteList)
+			}},
+			fetch{grpcRoutesString, func(url string) error {
+				grpcRouteList = make([]gatewayv1.GRPCRoute, 0)
+				return c.performRequestWithRetry(ctx, url, fasthttp.MethodGet, nil, fasthttp.StatusOK, &grpcRouteList)
+			}},
+		)
+	}
+
+	urls := make([]string, len(fetches))
+	for i, f := range fetches {
+		buildUrl, err := c.buildUrl(ctx, namespace, f.resource, "")
 		if err != nil {
-			logger.ErrorC(ctx, "Error occurred while building http route list url: %+v", err)
+			logger.ErrorC(ctx, "Error occurred while building %s list url: %+v", f.resource, err)
 			return nil, err
 		}
-		httpRouteList := make([]gatewayv1.HTTPRoute, 0)
-		err = c.performRequestWithRetry(ctx, buildUrl, fasthttp.MethodGet, nil, fasthttp.StatusOK, &httpRouteList)
+		urls[i] = buildUrl
+	}
+
+	errs := make([]error, len(fetches))
+	var wg sync.WaitGroup
+	for i, f := range fetches {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = f.do(urls[i])
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	if c.enableGatewayApiRoutesWatching {
 		routeList = append(routeList, convertHTTPRoutes(httpRouteList)...)
-
-		buildUrl, err = c.buildUrl(ctx, namespace, grpcRoutesString, "")
-		if err != nil {
-			logger.ErrorC(ctx, "Error occurred while building grpc route list url: %+v", err)
-			return nil, err
-		}
-
-		grpcRouteList := make([]gatewayv1.GRPCRoute, 0)
-		err = c.performRequestWithRetry(ctx, buildUrl, fasthttp.MethodGet, nil, fasthttp.StatusOK, &grpcRouteList)
-		if err != nil {
-			return nil, err
-		}
-
 		routeList = append(routeList, convertGRPCRoutes(grpcRouteList)...)
 	}
 	logger.InfoC(ctx, "Get routes from namespace %s was completed successfully. Got %d routes", namespace, len(routeList))

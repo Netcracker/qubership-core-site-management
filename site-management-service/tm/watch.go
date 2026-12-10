@@ -80,13 +80,16 @@ func (c *Client) StartWatching(ctx context.Context) {
 	go func() {
 		c.wg.Add(1)
 		defer c.wg.Done()
+		connectDelay := initialConnectDelay(c.wsRetryTimeout)
 		for c.watchingActive {
 			subscription, err := c.wsConnector.ConnectAndSubscribe(ctx, webSocketPath, tenantTopic)
 			if err != nil {
 				logger.ErrorC(ctx, "Failed to prepare websocket connection %s", err)
-				time.Sleep(c.wsRetryTimeout)
+				time.Sleep(connectDelay)
+				connectDelay = nextConnectDelay(connectDelay, c.wsRetryTimeout)
 				continue
 			}
+			connectDelay = initialConnectDelay(c.wsRetryTimeout)
 			c.wsConnected = true
 			func() {
 				defer func() {
@@ -147,6 +150,19 @@ func (c *Client) StartWatching(ctx context.Context) {
 		}
 		logger.InfoC(ctx, "Watching tenant-manager has been stopped.")
 	}()
+}
+
+// wsConnectInitialDelay is the first pause after a failed connection to tenant-manager. The pause doubles on every
+// further failure up to wsRetryTimeout, so tenant-manager is picked up within a second when it comes up shortly after
+// site-management instead of waiting out the full retry timeout.
+const wsConnectInitialDelay = 500 * time.Millisecond
+
+func initialConnectDelay(maxDelay time.Duration) time.Duration {
+	return min(wsConnectInitialDelay, maxDelay)
+}
+
+func nextConnectDelay(current, maxDelay time.Duration) time.Duration {
+	return min(current*2, maxDelay)
 }
 
 // StopWatching stops watching gracefully
