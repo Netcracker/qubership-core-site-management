@@ -3,14 +3,21 @@ package paasMediationClient
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
+	"github.com/netcracker/qubership-core-lib-go/v3/security"
 	"github.com/netcracker/qubership-core-site-management/site-management-service/v2/paasMediationClient/domain"
 	. "github.com/smarty/assertions"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -219,17 +226,17 @@ func newRoutesCompositeCache(namespace string) *CompositeCache {
 func TestInitRoutesMapInCache_HTTPRouteAndGRPCRouteSameName(t *testing.T) {
 	namespace := "cloud-core"
 	routeName := "cloud-administrator"
-	internalGateway, err := url.Parse("http://internal-gateway:8080")
+	paasMediation, err := url.Parse("http://paas-mediation:8080")
 	assert.NoError(t, err)
 
 	mockExecutor := newMultiResponseHttpExecutor()
 	mockExecutor.addResponse(
-		"http://internal-gateway:8080/api/v2/paas-mediation/namespaces/"+namespace+"/routes",
+		"http://paas-mediation:8080/api/v2/namespaces/"+namespace+"/routes",
 		[]domain.Route{},
 		200,
 	)
 	mockExecutor.addResponse(
-		"http://internal-gateway:8080/api/v2/paas-mediation/namespaces/"+namespace+"/gateway/httproutes",
+		"http://paas-mediation:8080/api/v2/namespaces/"+namespace+"/gateway/httproutes",
 		[]gatewayv1.HTTPRoute{{
 			ObjectMeta: metav1.ObjectMeta{Name: routeName, Namespace: namespace},
 			Spec: gatewayv1.HTTPRouteSpec{
@@ -243,7 +250,7 @@ func TestInitRoutesMapInCache_HTTPRouteAndGRPCRouteSameName(t *testing.T) {
 		200,
 	)
 	mockExecutor.addResponse(
-		"http://internal-gateway:8080/api/v2/paas-mediation/namespaces/"+namespace+"/gateway/grpcroutes",
+		"http://paas-mediation:8080/api/v2/namespaces/"+namespace+"/gateway/grpcroutes",
 		[]gatewayv1.GRPCRoute{{
 			ObjectMeta: metav1.ObjectMeta{Name: routeName, Namespace: namespace},
 			Spec: gatewayv1.GRPCRouteSpec{
@@ -258,7 +265,7 @@ func TestInitRoutesMapInCache_HTTPRouteAndGRPCRouteSameName(t *testing.T) {
 
 	paasClient := &PaasMediationClient{
 		httpExecutor:                   mockExecutor,
-		InternalGatewayAddress:         internalGateway,
+		PaasMediationAddress:           paasMediation,
 		enableGatewayApiRoutesWatching: true,
 		cache: &CompositeCache{
 			routesCache: &RoutesCache{
@@ -283,7 +290,7 @@ func TestGetRoutesWithoutCache_CacheKey(t *testing.T) {
 
 	paasClient := &PaasMediationClient{
 		httpExecutor:                   mockExecutor,
-		InternalGatewayAddress:         testData.internalGateway,
+		PaasMediationAddress:           testData.paasMediation,
 		enableGatewayApiRoutesWatching: false,
 	}
 
@@ -336,28 +343,28 @@ func TestUpdateRoutesCacheByInitEventNewNamespace(t *testing.T) {
 func TestCreateRoute(t *testing.T) {
 	route := domain.Route{Metadata: domain.Metadata{Name: "route-one", Namespace: "test-namespace"}}
 	httpExecutor := newFakeHttpExecutor(&route, 201)
-	internalGateway, e := url.Parse("http://internal-gateway:8080")
+	paasMediation, e := url.Parse("http://paas-mediation:8080")
 	if e != nil {
 		panic(e)
 	}
-	paasClient := createPaasClientWithRouteCache(httpExecutor, internalGateway)
+	paasClient := createPaasClientWithRouteCache(httpExecutor, paasMediation)
 	err := paasClient.CreateRoute(context.Background(), &route, "test-namespace")
 	if err != nil {
 		panic(err)
 	}
 	assertResult(So(httpExecutor.isCreateSecureRequestMethodCalled, ShouldBeTrue))
-	assertResult(So(httpExecutor.requestUrl, ShouldEqual, "http://internal-gateway:8080/api/v2/paas-mediation/namespaces/test-namespace/routes"))
+	assertResult(So(httpExecutor.requestUrl, ShouldEqual, "http://paas-mediation:8080/api/v2/namespaces/test-namespace/routes"))
 	assert.Equal(t, 1, len(*paasClient.cache.routesCache.routes["test-namespace"]))
 }
 
 func TestDeleteRoute(t *testing.T) {
 	route := domain.Route{Metadata: domain.Metadata{Namespace: "test-namespace", Name: "route-one"}}
 	httpExecutor := newFakeHttpExecutor(nil, 200)
-	internalGateway, e := url.Parse("http://internal-gateway:8080")
+	paasMediation, e := url.Parse("http://paas-mediation:8080")
 	if e != nil {
 		panic(e)
 	}
-	paasClient := createPaasClientWithRouteCache(httpExecutor, internalGateway)
+	paasClient := createPaasClientWithRouteCache(httpExecutor, paasMediation)
 	(*paasClient.cache.routesCache.routes["test-namespace"])[route.CacheKey()] = route
 
 	err := paasClient.DeleteRoute(context.Background(), &route)
@@ -365,7 +372,7 @@ func TestDeleteRoute(t *testing.T) {
 		panic(err)
 	}
 	assertResult(So(httpExecutor.isCreateSecureRequestMethodCalled, ShouldBeTrue))
-	assertResult(So(httpExecutor.requestUrl, ShouldEqual, "http://internal-gateway:8080/api/v2/paas-mediation/namespaces/test-namespace/routes/route-one"))
+	assertResult(So(httpExecutor.requestUrl, ShouldEqual, "http://paas-mediation:8080/api/v2/namespaces/test-namespace/routes/route-one"))
 	assert.Equal(t, 0, len(*paasClient.cache.routesCache.routes["test-namespace"]))
 }
 
@@ -380,11 +387,11 @@ func TestDeleteRoute_RemovesRouteByKindCacheKey(t *testing.T) {
 	}
 
 	httpExecutor := newFakeHttpExecutor(nil, 200)
-	internalGateway, e := url.Parse("http://internal-gateway:8080")
+	paasMediation, e := url.Parse("http://paas-mediation:8080")
 	if e != nil {
 		panic(e)
 	}
-	paasClient := createPaasClientWithRouteCache(httpExecutor, internalGateway)
+	paasClient := createPaasClientWithRouteCache(httpExecutor, paasMediation)
 	routesMap := *paasClient.cache.routesCache.routes[namespace]
 	routesMap[httpRoute.CacheKey()] = httpRoute
 	routesMap[grpcRoute.CacheKey()] = grpcRoute
@@ -399,7 +406,7 @@ func TestDeleteRoute_RemovesRouteByKindCacheKey(t *testing.T) {
 }
 
 func createPaasClientWithRouteCache(httpExecutor *fakeHttpExecutor, gateway *url.URL) *PaasMediationClient {
-	paasClient := &PaasMediationClient{httpExecutor: httpExecutor, InternalGatewayAddress: gateway}
+	paasClient := &PaasMediationClient{httpExecutor: httpExecutor, PaasMediationAddress: gateway}
 	initialRoutes := make(map[string]*map[string]domain.Route)
 	initialNamespace := make(map[string]domain.Route)
 	initialRoutes["test-namespace"] = &initialNamespace
@@ -416,21 +423,21 @@ func TestBuildURL(t *testing.T) {
 	namespace := "test-namespace"
 	resource := "routes"
 	resourceName := "route-one"
-	internalGateway, e := url.Parse("http://internal-gateway:8080")
+	paasMediation, e := url.Parse("http://paas-mediation:8080")
 	if e != nil {
 		panic(e)
 	}
-	paasClient := &PaasMediationClient{InternalGatewayAddress: internalGateway}
+	paasClient := &PaasMediationClient{PaasMediationAddress: paasMediation}
 	_, err := paasClient.buildUrl(context.Background(), namespace, "", "")
 	assertResult(So(err, ShouldNotBeNil))
 
 	requestedUrl, err := paasClient.buildUrl(context.Background(), namespace, resource, "")
 	assertResult(So(err, ShouldBeNil))
-	assertResult(So(requestedUrl, ShouldEqual, "http://internal-gateway:8080/api/v2/paas-mediation/namespaces/test-namespace/routes"))
+	assertResult(So(requestedUrl, ShouldEqual, "http://paas-mediation:8080/api/v2/namespaces/test-namespace/routes"))
 
 	requestedUrl, err = paasClient.buildUrl(context.Background(), namespace, resource, resourceName)
 	assertResult(So(err, ShouldBeNil))
-	assertResult(So(requestedUrl, ShouldEqual, "http://internal-gateway:8080/api/v2/paas-mediation/namespaces/test-namespace/routes/route-one"))
+	assertResult(So(requestedUrl, ShouldEqual, "http://paas-mediation:8080/api/v2/namespaces/test-namespace/routes/route-one"))
 
 }
 
@@ -606,7 +613,7 @@ func assertResult(isValid bool, errorMessage string) {
 
 type routesTestData struct {
 	namespace        string
-	internalGateway  *url.URL
+	paasMediation    *url.URL
 	regularRoutes    []domain.Route
 	httpRoutes       []gatewayv1.HTTPRoute
 	grpcRoutes       []gatewayv1.GRPCRoute
@@ -617,7 +624,7 @@ type routesTestData struct {
 
 func prepareRoutesTestData() routesTestData {
 	namespace := "test-namespace"
-	internalGateway, e := url.Parse("http://internal-gateway:8080")
+	paasMediation, e := url.Parse("http://paas-mediation:8080")
 	if e != nil {
 		panic(e)
 	}
@@ -670,13 +677,13 @@ func prepareRoutesTestData() routesTestData {
 	}
 	grpcRoutes := []gatewayv1.GRPCRoute{grpcRoute}
 
-	regularRoutesUrl := "http://internal-gateway:8080/api/v2/paas-mediation/namespaces/test-namespace/routes"
-	httpRoutesUrl := "http://internal-gateway:8080/api/v2/paas-mediation/namespaces/test-namespace/gateway/httproutes"
-	grpcRoutesUrl := "http://internal-gateway:8080/api/v2/paas-mediation/namespaces/test-namespace/gateway/grpcroutes"
+	regularRoutesUrl := "http://paas-mediation:8080/api/v2/namespaces/test-namespace/routes"
+	httpRoutesUrl := "http://paas-mediation:8080/api/v2/namespaces/test-namespace/gateway/httproutes"
+	grpcRoutesUrl := "http://paas-mediation:8080/api/v2/namespaces/test-namespace/gateway/grpcroutes"
 
 	return routesTestData{
 		namespace:        namespace,
-		internalGateway:  internalGateway,
+		paasMediation:    paasMediation,
 		regularRoutes:    regularRoutes,
 		httpRoutes:       httpRoutes,
 		grpcRoutes:       grpcRoutes,
@@ -698,7 +705,7 @@ func TestGetRoutesWithoutCache_WithGatewayApiRoutesWatching(t *testing.T) {
 	// Create client with gateway API routes watching enabled
 	paasClient := &PaasMediationClient{
 		httpExecutor:                   mockExecutor,
-		InternalGatewayAddress:         testData.internalGateway,
+		PaasMediationAddress:           testData.paasMediation,
 		enableGatewayApiRoutesWatching: true,
 	}
 
@@ -763,7 +770,7 @@ func TestGetRoutesWithoutCache_WithoutGatewayApiRoutesWatching(t *testing.T) {
 	// Create client with gateway API routes watching DISABLED
 	paasClient := &PaasMediationClient{
 		httpExecutor:                   mockExecutor,
-		InternalGatewayAddress:         testData.internalGateway,
+		PaasMediationAddress:           testData.paasMediation,
 		enableGatewayApiRoutesWatching: false,
 	}
 
@@ -813,4 +820,208 @@ func TestGetRoutesWithoutCache_WithoutGatewayApiRoutesWatching(t *testing.T) {
 		}
 	}
 	assert.False(t, foundGRPC, "gRPC route should NOT be present when flag is disabled")
+}
+
+// fakePaasMediation serves empty resource lists over HTTP and accepts websocket watches on the paths the client
+// uses when it addresses paas-mediation directly, i.e. without the internal-gateway /paas-mediation prefix.
+func fakePaasMediation(t *testing.T) (*url.URL, func() []string) {
+	var mu sync.Mutex
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		if strings.HasPrefix(r.URL.Path, "/watchapi/") {
+			conn, err := (&websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}).Upgrade(w, r, nil)
+			if err == nil {
+				defer conn.Close()
+				_, _, _ = conn.ReadMessage()
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+	}))
+	t.Cleanup(server.Close)
+	base, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	return base, func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), paths...) }
+}
+
+func newDirectClient(t *testing.T, enableGatewayRoutes bool) (*PaasMediationClient, func() []string) {
+	t.Setenv(security.M2MAuthModeEnv, string(security.M2MAuthModeLegacy))
+	configloader.Init(configloader.EnvPropertySource())
+	base, paths := fakePaasMediation(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	return NewClient(ctx, base, "test-namespace", enableGatewayRoutes), paths
+}
+
+func TestNewClient_PanicsWithoutAddress(t *testing.T) {
+	assert.Panics(t, func() { NewClient(context.Background(), nil, "test-namespace", false) })
+}
+
+func TestNewClient_RequestsPaasMediationWithoutGatewayPrefix(t *testing.T) {
+	client, paths := newDirectClient(t, true)
+
+	assert.NotNil(t, client.cache)
+	assert.Equal(t, "test-namespace", client.Namespace)
+	assert.ElementsMatch(t, []string{
+		"/api/v2/namespaces/test-namespace/routes",
+		"/api/v2/namespaces/test-namespace/services",
+		"/api/v2/namespaces/test-namespace/configmaps",
+		"/api/v2/namespaces/test-namespace/gateway/httproutes",
+		"/api/v2/namespaces/test-namespace/gateway/grpcroutes",
+	}, httpPaths(paths()))
+	assert.Eventually(t, func() bool {
+		return len(watchPaths(paths())) == 5
+	}, 5*time.Second, 50*time.Millisecond)
+	assert.ElementsMatch(t, []string{
+		"/watchapi/v2/namespaces/test-namespace/routes",
+		"/watchapi/v2/namespaces/test-namespace/gateway/httproutes",
+		"/watchapi/v2/namespaces/test-namespace/gateway/grpcroutes",
+		"/watchapi/v2/namespaces/test-namespace/services",
+		"/watchapi/v2/namespaces/test-namespace/configmaps",
+	}, watchPaths(paths()))
+}
+
+func TestGetServicesAndConfigMaps_UnknownNamespaceStartsWatchAtPaasMediation(t *testing.T) {
+	client, paths := newDirectClient(t, false)
+
+	_, err := client.GetServices(context.Background(), "other-namespace")
+	assert.Error(t, err)
+	_, err = client.GetConfigMaps(context.Background(), "other-namespace")
+	assert.Error(t, err)
+
+	assert.Contains(t, watchPaths(paths()), "/watchapi/v2/namespaces/other-namespace/services")
+	assert.Contains(t, watchPaths(paths()), "/watchapi/v2/namespaces/other-namespace/configmaps")
+}
+
+func httpPaths(all []string) []string  { return filterPaths(all, false) }
+func watchPaths(all []string) []string { return filterPaths(all, true) }
+
+func filterPaths(all []string, watch bool) []string {
+	var result []string
+	for _, p := range all {
+		if strings.HasPrefix(p, "/watchapi/") == watch {
+			result = append(result, p)
+		}
+	}
+	return result
+}
+
+func TestRetryDelay_GrowsFromShortPauseAndIsCapped(t *testing.T) {
+	assert.Equal(t, 200*time.Millisecond, retryDelay(0))
+	assert.Equal(t, 400*time.Millisecond, retryDelay(1))
+	assert.Equal(t, 800*time.Millisecond, retryDelay(2))
+	assert.Equal(t, 1600*time.Millisecond, retryDelay(3))
+	assert.Equal(t, 3200*time.Millisecond, retryDelay(4))
+	assert.Equal(t, retryMaxDelay, retryDelay(5))
+	assert.Equal(t, retryMaxDelay, retryDelay(1000))
+}
+
+func TestRetryDelay_TotalWaitKeepsAboutOneMinuteBudget(t *testing.T) {
+	var total time.Duration
+	for i := 0; i < attempts-1; i++ {
+		total += retryDelay(i)
+	}
+	assert.GreaterOrEqual(t, total, 55*time.Second)
+	assert.LessOrEqual(t, total, 70*time.Second)
+}
+
+// flakyHttpExecutor answers 503 until failures are used up, then 200 with an empty list.
+type flakyHttpExecutor struct {
+	failures int
+	calls    int
+}
+
+func (e *flakyHttpExecutor) doRequest(_ context.Context, _ string, _ string, _ []byte) (*fasthttp.Response, error) {
+	e.calls++
+	resp := fasthttp.AcquireResponse()
+	if e.calls <= e.failures {
+		resp.SetStatusCode(fasthttp.StatusServiceUnavailable)
+		return resp, nil
+	}
+	resp.SetStatusCode(fasthttp.StatusOK)
+	resp.SetBody([]byte("[]"))
+	return resp, nil
+}
+
+func TestPerformRequestWithRetry_RecoversQuicklyAfterShortOutage(t *testing.T) {
+	executor := &flakyHttpExecutor{failures: 2}
+	client := &PaasMediationClient{httpExecutor: executor}
+	var result []domain.Route
+
+	start := time.Now()
+	err := client.performRequestWithRetry(context.Background(), "http://paas-mediation:8080/x", fasthttp.MethodGet, nil, fasthttp.StatusOK, &result)
+
+	assert.NoError(t, err)
+	assert.Equal(t, 3, executor.calls)
+	// two failures cost 200ms + 400ms; a fixed 5s pause would have taken 10s
+	assert.Less(t, time.Since(start), 3*time.Second)
+}
+
+// slowHttpExecutor answers every request with an empty list after delay, or with 404 for the urls in notFound.
+type slowHttpExecutor struct {
+	delay    time.Duration
+	notFound map[string]bool
+	mu       sync.Mutex
+	urls     []string
+}
+
+func (e *slowHttpExecutor) doRequest(_ context.Context, url string, _ string, _ []byte) (*fasthttp.Response, error) {
+	e.mu.Lock()
+	e.urls = append(e.urls, url)
+	e.mu.Unlock()
+	time.Sleep(e.delay)
+	resp := fasthttp.AcquireResponse()
+	if e.notFound[url] {
+		resp.SetStatusCode(fasthttp.StatusNotFound)
+		return resp, nil
+	}
+	resp.SetStatusCode(fasthttp.StatusOK)
+	resp.SetBody([]byte("[]"))
+	return resp, nil
+}
+
+func TestGetRoutesWithoutCache_FetchesAllKindsInParallel(t *testing.T) {
+	address, err := url.Parse("http://paas-mediation:8080")
+	require.NoError(t, err)
+	executor := &slowHttpExecutor{delay: 300 * time.Millisecond}
+	client := &PaasMediationClient{PaasMediationAddress: address, httpExecutor: executor, enableGatewayApiRoutesWatching: true}
+
+	start := time.Now()
+	routes, err := client.getRoutesWithoutCache(context.Background(), "test-namespace")
+
+	require.NoError(t, err)
+	assert.Empty(t, routes)
+	assert.ElementsMatch(t, []string{
+		"http://paas-mediation:8080/api/v2/namespaces/test-namespace/routes",
+		"http://paas-mediation:8080/api/v2/namespaces/test-namespace/gateway/httproutes",
+		"http://paas-mediation:8080/api/v2/namespaces/test-namespace/gateway/grpcroutes",
+	}, executor.urls)
+	// three sequential requests would take 900ms
+	assert.Less(t, time.Since(start), 700*time.Millisecond)
+}
+
+func TestGetRoutesWithoutCache_OnlyRoutesWhenGatewayApiDisabled(t *testing.T) {
+	address, err := url.Parse("http://paas-mediation:8080")
+	require.NoError(t, err)
+	executor := &slowHttpExecutor{}
+	client := &PaasMediationClient{PaasMediationAddress: address, httpExecutor: executor}
+
+	_, err = client.getRoutesWithoutCache(context.Background(), "test-namespace")
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"http://paas-mediation:8080/api/v2/namespaces/test-namespace/routes"}, executor.urls)
+}
+
+func TestGetRoutesWithoutCache_RejectsEmptyNamespace(t *testing.T) {
+	address, err := url.Parse("http://paas-mediation:8080")
+	require.NoError(t, err)
+	client := &PaasMediationClient{PaasMediationAddress: address, httpExecutor: &slowHttpExecutor{}}
+
+	_, err = client.getRoutesWithoutCache(context.Background(), "")
+
+	assert.Error(t, err)
 }

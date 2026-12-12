@@ -54,7 +54,7 @@ type (
 	}
 
 	PaasMediationClient struct {
-		InternalGatewayAddress         *url.URL
+		PaasMediationAddress           *url.URL
 		Namespace                      string
 		cache                          *CompositeCache
 		httpExecutor                   httpExecutor
@@ -87,10 +87,11 @@ const (
 	servicesString           string = "services"
 	ProjectTypeConfigMapName string = "baseline-version"
 	TMConfigsConfigmapName   string = "tenant-manager-configs"
-	attempts                 int    = 12
+	attempts                 int    = 17
 	attemptsWs               int    = 10
 	attemptsInit             int    = 5
-	period                          = 5 * time.Second
+	retryInitialDelay               = 200 * time.Millisecond
+	retryMaxDelay                   = 5 * time.Second
 	sleepWs                         = 2 * time.Minute
 	sleepInit                       = 1 * time.Second
 )
@@ -131,12 +132,12 @@ func init() {
 	logger = logging.GetLogger("paasMediationClient")
 }
 
-func NewClient(ctx context.Context, internalGatewayAddress *url.URL, namespace string, enableGatewayRoutes bool) *PaasMediationClient {
-	if internalGatewayAddress == nil {
-		panic(fmt.Sprintf("Parameters \"internalGatewayAddress\" and \"idpAddress\" can not be empty!"))
+func NewClient(ctx context.Context, paasMediationAddress *url.URL, namespace string, enableGatewayRoutes bool) *PaasMediationClient {
+	if paasMediationAddress == nil {
+		panic(fmt.Sprintf("Parameter \"paasMediationAddress\" can not be empty!"))
 	}
 	client := &PaasMediationClient{
-		InternalGatewayAddress:         internalGatewayAddress,
+		PaasMediationAddress:           paasMediationAddress,
 		Namespace:                      namespace,
 		enableGatewayApiRoutesWatching: enableGatewayRoutes,
 	}
@@ -378,45 +379,67 @@ func syncingCacheInternal(ctx context.Context, cb CommonUpdateStr, sleepWs time.
 	panic("Used all attempts to read channel")
 }
 
+// getRoutesWithoutCache loads routes and, when Gateway API watching is enabled, HTTPRoutes and GRPCRoutes of the
+// namespace. The requests are independent and run in parallel, so an unavailable paas-mediation costs one retry
+// budget instead of one per resource kind.
 func (c *PaasMediationClient) getRoutesWithoutCache(ctx context.Context, namespace string) ([]domain.Route, error) {
 	logger.InfoC(ctx, "Get list of routes from namespace %s", namespace)
-	buildUrl, err := c.buildUrl(ctx, namespace, routesString, "")
-	if err != nil {
-		logger.ErrorC(ctx, "Error occurred while building route list url: %+v", err)
-		return nil, err
-	}
-	routeList := make([]domain.Route, 0)
-	err = c.performRequestWithRetry(ctx, buildUrl, fasthttp.MethodGet, nil, fasthttp.StatusOK, &routeList)
-	if err != nil {
-		return nil, err
-	}
 
+	var routeList []domain.Route
+	var httpRouteList []gatewayv1.HTTPRoute
+	var grpcRouteList []gatewayv1.GRPCRoute
+	type fetch struct {
+		resource string
+		do       func(url string) error
+	}
+	fetches := []fetch{
+		{routesString, func(url string) error {
+			routeList = make([]domain.Route, 0)
+			return c.performRequestWithRetry(ctx, url, fasthttp.MethodGet, nil, fasthttp.StatusOK, &routeList)
+		}},
+	}
 	logger.InfoC(ctx, "Gateway API routes enabled?: %t", c.enableGatewayApiRoutesWatching)
 	if c.enableGatewayApiRoutesWatching {
-		buildUrl, err = c.buildUrl(ctx, namespace, httpRoutesString, "")
+		fetches = append(fetches,
+			fetch{httpRoutesString, func(url string) error {
+				httpRouteList = make([]gatewayv1.HTTPRoute, 0)
+				return c.performRequestWithRetry(ctx, url, fasthttp.MethodGet, nil, fasthttp.StatusOK, &httpRouteList)
+			}},
+			fetch{grpcRoutesString, func(url string) error {
+				grpcRouteList = make([]gatewayv1.GRPCRoute, 0)
+				return c.performRequestWithRetry(ctx, url, fasthttp.MethodGet, nil, fasthttp.StatusOK, &grpcRouteList)
+			}},
+		)
+	}
+
+	urls := make([]string, len(fetches))
+	for i, f := range fetches {
+		buildUrl, err := c.buildUrl(ctx, namespace, f.resource, "")
 		if err != nil {
-			logger.ErrorC(ctx, "Error occurred while building http route list url: %+v", err)
+			logger.ErrorC(ctx, "Error occurred while building %s list url: %+v", f.resource, err)
 			return nil, err
 		}
-		httpRouteList := make([]gatewayv1.HTTPRoute, 0)
-		err = c.performRequestWithRetry(ctx, buildUrl, fasthttp.MethodGet, nil, fasthttp.StatusOK, &httpRouteList)
+		urls[i] = buildUrl
+	}
+
+	errs := make([]error, len(fetches))
+	var wg sync.WaitGroup
+	for i, f := range fetches {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = f.do(urls[i])
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	if c.enableGatewayApiRoutesWatching {
 		routeList = append(routeList, convertHTTPRoutes(httpRouteList)...)
-
-		buildUrl, err = c.buildUrl(ctx, namespace, grpcRoutesString, "")
-		if err != nil {
-			logger.ErrorC(ctx, "Error occurred while building grpc route list url: %+v", err)
-			return nil, err
-		}
-
-		grpcRouteList := make([]gatewayv1.GRPCRoute, 0)
-		err = c.performRequestWithRetry(ctx, buildUrl, fasthttp.MethodGet, nil, fasthttp.StatusOK, &grpcRouteList)
-		if err != nil {
-			return nil, err
-		}
-
 		routeList = append(routeList, convertGRPCRoutes(grpcRouteList)...)
 	}
 	logger.InfoC(ctx, "Get routes from namespace %s was completed successfully. Got %d routes", namespace, len(routeList))
@@ -504,16 +527,17 @@ func convertGRPCRoutes(routes []gatewayv1.GRPCRoute) []domain.Route {
 	return result
 }
 
-// Build paas mediation url.
+// Build paas mediation url addressed directly at the service, not through internal-gateway.
+// The gateway route prefix /paas-mediation is stripped on the service itself.
 // Url can be the following types:
-// 1) {paas mediation host}/api/v1/namespaces/{namespace}/{resources type}
-// 2) {paas mediation host}/api/v1/namespaces/{namespace}/{resources type}/{resource name}
+// 1) {paas mediation host}/api/v2/namespaces/{namespace}/{resources type}
+// 2) {paas mediation host}/api/v2/namespaces/{namespace}/{resources type}/{resource name}
 // Required parameters: namespace and resourceType. Optional parameter: resourceName
 func (c *PaasMediationClient) buildUrl(ctx context.Context, namespace, resourceType, resourceName string) (string, error) {
 	if namespace == "" || resourceType == "" {
 		return "", fmt.Errorf("namespace and resourceType parameters can not be empty")
 	}
-	requestedUrl := fmt.Sprintf("%s/api/v2/paas-mediation/namespaces/%s/%s", c.InternalGatewayAddress, namespace, resourceType)
+	requestedUrl := fmt.Sprintf("%s/api/v2/namespaces/%s/%s", c.PaasMediationAddress, namespace, resourceType)
 	if resourceName != "" {
 		requestedUrl += "/" + resourceName
 	}
@@ -578,10 +602,10 @@ func (c *PaasMediationClient) GetAllRoutesFromCurrentNamespace(ctx context.Conte
 }
 
 func (c *PaasMediationClient) createWebSocketClientsForRoutesInNamespace(ctx context.Context, namespace string, channel *chan []byte) {
-	CreateWebSocketClient(ctx, channel, c.InternalGatewayAddress.Host, namespace, routesString)
+	CreateWebSocketClient(ctx, channel, c.PaasMediationAddress, namespace, routesString)
 	if c.enableGatewayApiRoutesWatching {
-		CreateWebSocketClientWithAdapter(ctx, channel, c.InternalGatewayAddress.Host, namespace, httpRoutesString, httpRouteAdapter)
-		CreateWebSocketClientWithAdapter(ctx, channel, c.InternalGatewayAddress.Host, namespace, grpcRoutesString, grpcRouteAdapter)
+		CreateWebSocketClientWithAdapter(ctx, channel, c.PaasMediationAddress, namespace, httpRoutesString, httpRouteAdapter)
+		CreateWebSocketClientWithAdapter(ctx, channel, c.PaasMediationAddress, namespace, grpcRoutesString, grpcRouteAdapter)
 	}
 }
 
@@ -654,7 +678,7 @@ func (c *PaasMediationClient) GetServices(ctx context.Context, namespace string)
 	if !ok {
 		logger.WarnC(ctx, "Namespace %s was not found in cache, trying to get services from paas-mediation service", namespace)
 		c.cache.servicesCache.mutex.RUnlock()
-		CreateWebSocketClient(ctx, &c.cache.servicesCache.bus, c.InternalGatewayAddress.Host, namespace, servicesString)
+		CreateWebSocketClient(ctx, &c.cache.servicesCache.bus, c.PaasMediationAddress, namespace, servicesString)
 		for i := 0; ; i++ {
 			time.Sleep(sleepInit)
 			c.cache.servicesCache.mutex.RLock()
@@ -710,7 +734,7 @@ func (c *PaasMediationClient) GetConfigMaps(ctx context.Context, namespace strin
 	if !ok {
 		logger.WarnC(ctx, "Namespace %s was not found in cache, trying to get ConfigMaps from paas-mediation service", namespace)
 		c.cache.configMapsCache.mutex.RUnlock()
-		CreateWebSocketClient(ctx, &c.cache.configMapsCache.bus, c.InternalGatewayAddress.Host, namespace, configmapsString)
+		CreateWebSocketClient(ctx, &c.cache.configMapsCache.bus, c.PaasMediationAddress, namespace, configmapsString)
 		for i := 0; ; i++ {
 			time.Sleep(sleepInit)
 			c.cache.configMapsCache.mutex.RLock()
@@ -1020,9 +1044,22 @@ func (c *PaasMediationClient) performRequestWithRetry(ctx context.Context, url, 
 			return nil
 		}
 		logger.ErrorC(ctx, "Error occurred getting resource %s, attempt %v/%v : %s", url, i, attempts, err)
-		time.Sleep(period)
+		if i > 1 {
+			time.Sleep(retryDelay(attempts - i))
+		}
 	}
 	return err
+}
+
+// retryDelay is the pause after the failed attempt number failedAttempts (0-based): it starts at retryInitialDelay,
+// doubles on every failure and never exceeds retryMaxDelay. A short first pause lets a restarted paas-mediation be
+// picked up almost immediately instead of waiting out a fixed interval.
+func retryDelay(failedAttempts int) time.Duration {
+	delay := retryInitialDelay
+	for i := 0; i < failedAttempts && delay < retryMaxDelay; i++ {
+		delay *= 2
+	}
+	return min(delay, retryMaxDelay)
 }
 
 func (c *PaasMediationClient) decodeResponseBody(ctx context.Context, body []byte, responseBody interface{}) error {
@@ -1096,7 +1133,7 @@ func (c *PaasMediationClient) initServicesCache(ctx context.Context, ch chan *Se
 	}
 
 	channel := make(chan []byte, 50)
-	CreateWebSocketClient(ctx, &channel, c.InternalGatewayAddress.Host, c.Namespace, servicesString)
+	CreateWebSocketClient(ctx, &channel, c.PaasMediationAddress, c.Namespace, servicesString)
 
 	servicesCache := ServicesCache{
 		mutex:     newMutex,
@@ -1123,7 +1160,7 @@ func (c *PaasMediationClient) initConfigMapsCache(ctx context.Context, ch chan *
 	}
 
 	channel := make(chan []byte, 50)
-	CreateWebSocketClient(ctx, &channel, c.InternalGatewayAddress.Host, c.Namespace, configmapsString)
+	CreateWebSocketClient(ctx, &channel, c.PaasMediationAddress, c.Namespace, configmapsString)
 
 	configMapsCache := ConfigMapsCache{
 		mutex:      newMutex,
