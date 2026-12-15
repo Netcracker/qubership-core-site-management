@@ -29,6 +29,8 @@ This documentation describes Site Management REST API. It contains:
 # Overview
 Site Management is a microservice that processes cloud project external routes.
 
+For tenant host ownership in a composite platform (baseline and satellites), see [Composite platform tenant route ownership](docs/composite-route-ownership.md).
+
 # Environment Variables 
 | Environment Variable         | Description                                                                                                                                                    | Default Value                                                         | 
 |------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------|
