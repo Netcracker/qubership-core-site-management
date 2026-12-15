@@ -425,11 +425,9 @@ func (c *PaasMediationClient) getRoutesWithoutCache(ctx context.Context, namespa
 	errs := make([]error, len(fetches))
 	var wg sync.WaitGroup
 	for i, f := range fetches {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			errs[i] = f.do(urls[i])
-		}()
+		})
 	}
 	wg.Wait()
 	for _, err := range errs {
@@ -537,7 +535,8 @@ func (c *PaasMediationClient) buildUrl(ctx context.Context, namespace, resourceT
 	if namespace == "" || resourceType == "" {
 		return "", fmt.Errorf("namespace and resourceType parameters can not be empty")
 	}
-	requestedUrl := fmt.Sprintf("%s/api/v2/namespaces/%s/%s", c.PaasMediationAddress, namespace, resourceType)
+	baseUrl := strings.TrimRight(c.PaasMediationAddress.String(), "/")
+	requestedUrl := fmt.Sprintf("%s/api/v2/namespaces/%s/%s", baseUrl, namespace, resourceType)
 	if resourceName != "" {
 		requestedUrl += "/" + resourceName
 	}

@@ -129,7 +129,7 @@ func TestUpdateRoutesCacheByInitEvent(t *testing.T) {
 
 	fakeExec := newFakeHttpExecutor(&routes, 200)
 
-	paasClient := &PaasMediationClient{httpExecutor: fakeExec}
+	paasClient := &PaasMediationClient{PaasMediationAddress: testPaasMediationAddress(), httpExecutor: fakeExec}
 	compositeCacheTest := &CompositeCache{
 		routesCache: &RoutesCache{
 			mutex: &sync.RWMutex{},
@@ -311,7 +311,7 @@ func TestUpdateRoutesCacheByInitEventNewNamespace(t *testing.T) {
 
 	fakeExec := newFakeHttpExecutor(&routes, 200)
 
-	paasClient := &PaasMediationClient{httpExecutor: fakeExec}
+	paasClient := &PaasMediationClient{PaasMediationAddress: testPaasMediationAddress(), httpExecutor: fakeExec}
 	compositeCacheTest := &CompositeCache{
 		routesCache: &RoutesCache{
 			mutex: &sync.RWMutex{},
@@ -1024,4 +1024,29 @@ func TestGetRoutesWithoutCache_RejectsEmptyNamespace(t *testing.T) {
 	_, err = client.getRoutesWithoutCache(context.Background(), "")
 
 	assert.Error(t, err)
+}
+
+func TestBuildURL_DoesNotDoubleSlashForAddressWithTrailingSlash(t *testing.T) {
+	for _, address := range []string{
+		"http://paas-mediation:8080",
+		"http://paas-mediation:8080/",
+		"http://paas-mediation:8080//",
+	} {
+		paasMediation, err := url.Parse(address)
+		require.NoError(t, err)
+		paasClient := &PaasMediationClient{PaasMediationAddress: paasMediation}
+
+		requestedUrl, err := paasClient.buildUrl(context.Background(), "test-namespace", "routes", "route-one")
+
+		require.NoError(t, err, address)
+		assert.Equal(t, "http://paas-mediation:8080/api/v2/namespaces/test-namespace/routes/route-one", requestedUrl, address)
+	}
+}
+
+func testPaasMediationAddress() *url.URL {
+	address, err := url.Parse("http://paas-mediation:8080")
+	if err != nil {
+		panic(err)
+	}
+	return address
 }

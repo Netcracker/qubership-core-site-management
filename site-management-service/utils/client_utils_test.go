@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -251,4 +252,25 @@ func TestSecureWebSocketDial_HybridRedialsWithLegacyTokenAfter401(t *testing.T) 
 	conn.Close()
 	assert.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
 	assert.Equal(t, []string{"Bearer k8s-token", "Bearer legacy-token"}, gotAuth)
+}
+
+func TestGetConfig_ConcurrentCallersGetTheSameConfig(t *testing.T) {
+	const callers = 64
+	results := make([]*utilConfig, callers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < callers; i++ {
+		wg.Go(func() {
+			<-start
+			results[i] = getConfig()
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	for _, cfg := range results {
+		if cfg == nil || cfg != results[0] {
+			t.Fatalf("callers got different or nil configs: %p vs %p", cfg, results[0])
+		}
+	}
 }
