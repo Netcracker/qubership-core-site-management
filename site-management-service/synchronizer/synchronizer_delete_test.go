@@ -80,12 +80,12 @@ func TestDeleteVirtualService_PassesRouteKindOnDelete(t *testing.T) {
 		},
 	}
 
-	gateway, err := url.Parse("http://internal-gateway:8080")
+	gateway, err := url.Parse("http://paas-mediation:8080")
 	require.NoError(t, err)
 	paasClient := pmClient.NewTestPaasMediationClientWithCaches(gateway, namespace, &pmClient.TestHTTPExecutor{
 		StatusCode: fasthttp.StatusOK,
 		StatusByMethod: map[string]int{
-			fasthttp.MethodDelete + ":http://internal-gateway:8080/api/v2/paas-mediation/namespaces/test-namespace/routes/cloud-administrator": fasthttp.StatusInternalServerError,
+			fasthttp.MethodDelete + ":http://paas-mediation:8080/api/v2/namespaces/test-namespace/routes/cloud-administrator": fasthttp.StatusInternalServerError,
 		},
 	})
 	pmClient.ServicesMap(paasClient, namespace)[serviceName] = virtualService
@@ -137,7 +137,7 @@ func TestDeleteVirtualService_RemovesRouteFromCacheByKind(t *testing.T) {
 		},
 	}
 
-	gateway, err := url.Parse("http://internal-gateway:8080")
+	gateway, err := url.Parse("http://paas-mediation:8080")
 	require.NoError(t, err)
 	paasClient := pmClient.NewTestPaasMediationClientWithCaches(gateway, namespace, &pmClient.TestHTTPExecutor{StatusCode: fasthttp.StatusOK})
 	pmClient.ServicesMap(paasClient, namespace)[serviceName] = virtualService

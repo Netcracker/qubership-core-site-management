@@ -42,9 +42,7 @@ func createConfig() {
 }
 
 func getConfig() *utilConfig {
-	if config == nil {
-		configOnce.Do(createConfig)
-	}
+	configOnce.Do(createConfig)
 	return config
 }
 

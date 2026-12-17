@@ -11,6 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
+	"github.com/netcracker/qubership-core-lib-go/v3/context-propagation/ctxhelper"
 	"github.com/netcracker/qubership-core-lib-go/v3/logging"
 	"github.com/netcracker/qubership-core-lib-go/v3/security/rest"
 	"github.com/netcracker/qubership-core-site-management/site-management-service/v2/paasMediationClient/domain"
@@ -40,12 +41,12 @@ func init() {
 	loggerWS = logging.GetLogger("webSocketClient")
 }
 
-func CreateWebSocketClient(ctx context.Context, channel *chan []byte, host, namespace, resource string) {
-	CreateWebSocketClientWithAdapter(ctx, channel, host, namespace, resource, nil)
+func CreateWebSocketClient(ctx context.Context, channel *chan []byte, base *url.URL, namespace, resource string) {
+	CreateWebSocketClientWithAdapter(ctx, channel, base, namespace, resource, nil)
 }
 
-func CreateWebSocketClientWithAdapter(ctx context.Context, channel *chan []byte, host, namespace, resource string, adapter Adapter) {
-	loggerWS.InfoC(ctx, "Create new web socket client for host '%s', namespace '%s', resource '%s'", host, namespace, resource)
+func CreateWebSocketClientWithAdapter(ctx context.Context, channel *chan []byte, base *url.URL, namespace, resource string, adapter Adapter) {
+	loggerWS.InfoC(ctx, "Create new web socket client for host '%s', namespace '%s', resource '%s'", base.Host, namespace, resource)
 	client := &WebSocketClient{
 		bus:               *channel,
 		namespace:         namespace,
@@ -54,7 +55,7 @@ func CreateWebSocketClientWithAdapter(ctx context.Context, channel *chan []byte,
 		adapter:           adapter,
 		wsRetryInterval:   configloader.GetKoanf().Duration("paas-mediation.ws-retry-interval"),
 	}
-	u := url.URL{Scheme: "ws", Host: host, Path: client.generatePath()}
+	u := url.URL{Scheme: websocketScheme(base), Host: base.Host, Path: client.generatePath()}
 
 	go client.initWebsocketClient(ctx, u)
 }
@@ -63,8 +64,15 @@ func (c *WebSocketClient) String() string {
 	return fmt.Sprintf("WebSocketClient{namespace=%s,resource=%s,websocketExecutor=%s}", c.namespace, c.resource, c.websocketExecutor)
 }
 
+func websocketScheme(base *url.URL) string {
+	if base.Scheme == "https" || base.Scheme == "wss" {
+		return "wss"
+	}
+	return "ws"
+}
+
 func (c *WebSocketClient) generatePath() string {
-	return fmt.Sprintf("/watchapi/v2/paas-mediation/namespaces/%s/%s", c.namespace, c.resource)
+	return fmt.Sprintf("/watchapi/v2/namespaces/%s/%s", c.namespace, c.resource)
 }
 
 func (c *WebSocketClient) initWebsocketClient(ctx context.Context, u url.URL) {
@@ -131,7 +139,10 @@ func (websocketExecutor *defaultWebsocketExecutor) connect(ctx context.Context, 
 	var resp *http.Response
 	err := websocketExecutor.m2mRequestSender.Send(ctx, targetAddress.String(), func(token string) (int, error) {
 		header := http.Header{}
-		header.Add("Authorization", fmt.Sprintf("Bearer %s", token))
+		if ctxErr := ctxhelper.AddSerializableContextData(ctx, header.Set); ctxErr != nil {
+			loggerWS.ErrorC(ctx, "Error during context serializing: %+v", ctxErr)
+		}
+		header.Set("Authorization", fmt.Sprintf("Bearer %s", token))
 		header.Add("Content-Type", "application/json")
 		header.Add("Host", targetAddress.Host)
 		header.Add("Origin", "https://"+targetAddress.Host)

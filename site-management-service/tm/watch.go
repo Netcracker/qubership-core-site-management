@@ -70,37 +70,74 @@ func (c *Client) SubscribeToAllExcept(subEventType TenantWatchEventType, callbac
 	}
 }
 
+func (c *Client) isWatching() bool {
+	c.RLock()
+	defer c.RUnlock()
+	return c.watchingActive
+}
+
+func (c *Client) setConnected(connected bool) {
+	c.Lock()
+	c.wsConnected = connected
+	c.Unlock()
+}
+
+// waitOrStop pauses for delay, or returns false when watching was stopped.
+func (c *Client) waitOrStop(delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-c.quit:
+		return false
+	case <-timer.C:
+		return c.isWatching()
+	}
+}
+
 // StartWatching method runs goroutine with two cycles. First cycle connects to tenant-manager web socket.
 // If connection failed it would try one more time after one second. Reading frames from tenant-manager also.
 // To stop goroutine use method StopWatching
 // ctx context.Context argument uses only for logging
 func (c *Client) StartWatching(ctx context.Context) {
+	watchCtx, cancel := context.WithCancel(ctx)
+	c.Lock()
 	c.watchingActive = true
+	c.stopWatch = cancel
+	c.Unlock()
+	select {
+	case <-c.quit:
+	default:
+	}
 	logger.InfoC(ctx, "Watching tenant-manager has been started.")
+	c.wg.Add(1)
 	go func() {
-		c.wg.Add(1)
 		defer c.wg.Done()
-		for c.watchingActive {
-			subscription, err := c.wsConnector.ConnectAndSubscribe(ctx, webSocketPath, tenantTopic)
+		connectDelay := initialConnectDelay(c.wsRetryTimeout)
+		for c.isWatching() {
+			subscription, err := c.wsConnector.ConnectAndSubscribe(watchCtx, webSocketPath, tenantTopic)
 			if err != nil {
 				logger.ErrorC(ctx, "Failed to prepare websocket connection %s", err)
-				time.Sleep(c.wsRetryTimeout)
+				if !c.waitOrStop(connectDelay) {
+					return
+				}
+				connectDelay = nextConnectDelay(connectDelay, c.wsRetryTimeout)
 				continue
 			}
-			c.wsConnected = true
+			connectDelay = initialConnectDelay(c.wsRetryTimeout)
+			c.setConnected(true)
 			func() {
 				defer func() {
 					if err := c.wsConnector.Disconnect(ctx); err != nil {
 						logger.ErrorC(ctx, "Failed to disconnect websocket: %s", err)
 					}
-					c.wsConnected = false
+					c.setConnected(false)
 				}()
 				for {
 					select {
 					case frame, ok := <-subscription.FrameCh:
 						if !ok {
 							logger.WarnC(ctx, "Can't read from websocket. Connection was closed by server")
-							time.Sleep(c.wsRetryTimeout)
+							c.waitOrStop(c.wsRetryTimeout)
 							return
 						}
 						logger.DebugC(ctx, "Received frame from tenant-manager %s", frame)
@@ -149,12 +186,33 @@ func (c *Client) StartWatching(ctx context.Context) {
 	}()
 }
 
+// wsConnectInitialDelay is the first pause after a failed connection to tenant-manager. The pause doubles on every
+// further failure up to wsRetryTimeout, so tenant-manager is picked up within a second when it comes up shortly after
+// site-management instead of waiting out the full retry timeout.
+const wsConnectInitialDelay = 500 * time.Millisecond
+
+func initialConnectDelay(maxDelay time.Duration) time.Duration {
+	return min(wsConnectInitialDelay, maxDelay)
+}
+
+func nextConnectDelay(current, maxDelay time.Duration) time.Duration {
+	return min(current*2, maxDelay)
+}
+
 // StopWatching stops watching gracefully
 func (c *Client) StopWatching(ctx context.Context) {
+	c.Lock()
 	c.watchingActive = false
-	logger.InfoC(ctx, "Watching tenant-manager is shutting down...")
-	if c.wsConnected {
-		c.quit <- 0
-		c.wg.Wait()
+	cancel := c.stopWatch
+	c.stopWatch = nil
+	c.Unlock()
+	if cancel != nil {
+		cancel()
 	}
+	logger.InfoC(ctx, "Watching tenant-manager is shutting down...")
+	select {
+	case c.quit <- 0:
+	default:
+	}
+	c.wg.Wait()
 }

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
+	"github.com/netcracker/qubership-core-lib-go/v3/context-propagation/ctxmanager"
 	"github.com/netcracker/qubership-core-lib-go/v3/security"
 	"github.com/netcracker/qubership-core-lib-go/v3/security/rest"
 	"github.com/netcracker/qubership-core-lib-go/v3/security/tokensource"
@@ -341,12 +343,56 @@ func paasMediationServer(t *testing.T, acceptedAuth string) (url.URL, *[]http.He
 	t.Cleanup(server.Close)
 	serverURL, err := url.Parse(server.URL)
 	assert.NoError(t, err)
-	return url.URL{Scheme: "ws", Host: serverURL.Host, Path: "/watchapi/v2/paas-mediation/namespaces/test-namespace/routes"}, &gotHeaders
+	return url.URL{Scheme: "ws", Host: serverURL.Host, Path: "/watchapi/v2/namespaces/test-namespace/routes"}, &gotHeaders
 }
 
 func newExecutor(t *testing.T, mode security.M2MAuthMode) *defaultWebsocketExecutor {
 	t.Setenv(security.M2MAuthModeEnv, string(mode))
 	return &defaultWebsocketExecutor{m2mRequestSender: rest.NewM2MRequestSender()}
+}
+
+type wsHandshakeContextKey struct{}
+
+type wsHandshakeContextObject struct{}
+
+func (wsHandshakeContextObject) Serialize() (map[string]string, error) {
+	return map[string]string{
+		"Authorization": "Bearer from-context",
+		"X-Request-Id":  "ctx-req",
+	}, nil
+}
+
+type wsHandshakeContextProvider struct{}
+
+func (wsHandshakeContextProvider) Provide(ctx context.Context, _ map[string]interface{}) context.Context {
+	return ctx
+}
+
+func (wsHandshakeContextProvider) InitLevel() int { return 0 }
+
+func (wsHandshakeContextProvider) ContextName() string { return "ws-handshake-test" }
+
+func (wsHandshakeContextProvider) Set(ctx context.Context, object interface{}) (context.Context, error) {
+	return context.WithValue(ctx, wsHandshakeContextKey{}, object), nil
+}
+
+func (wsHandshakeContextProvider) Get(ctx context.Context) interface{} {
+	return ctx.Value(wsHandshakeContextKey{})
+}
+
+func TestDefaultWebsocketExecutor_PropagatesContextHeadersAndKeepsAuthorization(t *testing.T) {
+	ctxmanager.RegisterSingle(wsHandshakeContextProvider{})
+	ctx, err := ctxmanager.SetContextObject(context.Background(), "ws-handshake-test", wsHandshakeContextObject{})
+	require.NoError(t, err)
+	target, gotHeaders := paasMediationServer(t, "Bearer legacy-token")
+
+	conn, _, err := newExecutor(t, security.M2MAuthModeLegacy).connect(ctx, target)
+
+	require.NoError(t, err)
+	conn.Close()
+	require.Len(t, *gotHeaders, 1)
+	assert.Equal(t, "Bearer legacy-token", (*gotHeaders)[0].Get("Authorization"))
+	assert.Equal(t, "ctx-req", (*gotHeaders)[0].Get("X-Request-Id"))
 }
 
 func TestDefaultWebsocketExecutor_DialsWithM2MToken(t *testing.T) {
@@ -385,4 +431,85 @@ func TestDefaultWebsocketExecutor_K8sReturns401WithoutRedialing(t *testing.T) {
 	require.NotNil(t, resp)
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 	assert.Len(t, *gotHeaders, 1)
+}
+
+func TestWebsocketScheme(t *testing.T) {
+	for base, want := range map[string]string{
+		"http://paas-mediation:8080":  "ws",
+		"ws://paas-mediation:8080":    "ws",
+		"https://paas-mediation:8443": "wss",
+		"wss://paas-mediation:8443":   "wss",
+		"//paas-mediation:8080":       "ws",
+	} {
+		u, err := url.Parse(base)
+		require.NoError(t, err)
+		assert.Equal(t, want, websocketScheme(u), base)
+	}
+}
+
+func TestGeneratePath(t *testing.T) {
+	c := &WebSocketClient{namespace: "ns", resource: "routes"}
+	assert.Equal(t, "/watchapi/v2/namespaces/ns/routes", c.generatePath())
+}
+
+// watchServer upgrades every request to a websocket, records the requested path and sends the given messages.
+func watchServer(t *testing.T, messages ...string) (*url.URL, *string) {
+	var gotPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		conn, err := (&websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for _, m := range messages {
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(m))
+		}
+		_, _, _ = conn.ReadMessage()
+	}))
+	t.Cleanup(server.Close)
+	base, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	return base, &gotPath
+}
+
+func receive(t *testing.T, ch chan []byte) string {
+	select {
+	case m := <-ch:
+		return string(m)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no message received from websocket client")
+		return ""
+	}
+}
+
+func TestCreateWebSocketClient_ConnectsToPaasMediationDirectly(t *testing.T) {
+	t.Setenv(security.M2MAuthModeEnv, string(security.M2MAuthModeLegacy))
+	configloader.Init(configloader.EnvPropertySource())
+	base, gotPath := watchServer(t, "payload")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := make(chan []byte, 10)
+
+	CreateWebSocketClient(ctx, &ch, base, "test-namespace", "routes")
+
+	assert.Contains(t, receive(t, ch), `"type":"INIT"`)
+	assert.Equal(t, "payload", receive(t, ch))
+	assert.Equal(t, "/watchapi/v2/namespaces/test-namespace/routes", *gotPath)
+}
+
+func TestCreateWebSocketClientWithAdapter_AdaptsMessages(t *testing.T) {
+	t.Setenv(security.M2MAuthModeEnv, string(security.M2MAuthModeLegacy))
+	configloader.Init(configloader.EnvPropertySource())
+	base, _ := watchServer(t, "raw")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := make(chan []byte, 10)
+
+	CreateWebSocketClientWithAdapter(ctx, &ch, base, "test-namespace", "routes", func(m []byte) ([][]byte, error) {
+		return [][]byte{append([]byte("adapted-"), m...)}, nil
+	})
+
+	receive(t, ch) // init signal
+	assert.Equal(t, "adapted-raw", receive(t, ch))
 }

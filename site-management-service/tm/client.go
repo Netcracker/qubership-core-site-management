@@ -30,6 +30,7 @@ type Client struct {
 	wsConnector        WebSocketConnector
 	watchingActive     bool
 	wsConnected        bool
+	stopWatch          context.CancelFunc
 	quit               chan int
 	callbacksMap       map[TenantWatchEventType][]func(ctx context.Context, event TenantWatchEvent) error
 	wsRetryTimeout     time.Duration
@@ -65,7 +66,7 @@ func NewClient(pgClient pgdbaas.PgClient, wsConnector WebSocketConnector, wsRetr
 	client := Client{
 		dao:            pg.NewRouteManager(pgClient),
 		wsConnector:    wsConnector,
-		quit:           make(chan int),
+		quit:           make(chan int, 1),
 		callbacksMap:   make(map[TenantWatchEventType][]func(context.Context, TenantWatchEvent) error),
 		wg:             sync.WaitGroup{},
 		wsRetryTimeout: wsRetryTimeout,
