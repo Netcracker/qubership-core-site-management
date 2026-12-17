@@ -255,6 +255,15 @@ func TestSecureWebSocketDial_HybridRedialsWithLegacyTokenAfter401(t *testing.T) 
 }
 
 func TestGetConfig_ConcurrentCallersGetTheSameConfig(t *testing.T) {
+	previousConfig := config
+	previousOnce := configOnce
+	config = nil
+	configOnce = sync.Once{}
+	t.Cleanup(func() {
+		config = previousConfig
+		configOnce = previousOnce
+	})
+
 	const callers = 64
 	results := make([]*utilConfig, callers)
 	var wg sync.WaitGroup

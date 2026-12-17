@@ -43,3 +43,21 @@ func TestClient_StartWatching_ReconnectsQuicklyWhenTenantManagerComesUpLater(t *
 	assert.EqualValues(t, 3, calls.Load())
 	client.StopWatching(context.Background())
 }
+
+func TestStopWatching_ReturnsWhileConnectIsBlocked(t *testing.T) {
+	configloader.Init(configloader.EnvPropertySource())
+	connector := &wsConnectorMock{
+		ConnectAndSubMock: func(ctx context.Context, _, _ string) (*stompws.Subscription, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+		DisconnectMock: func(context.Context) error { return nil },
+	}
+	client := tm.NewClient(nil, connector, 10*time.Second)
+	client.StartWatching(context.Background())
+
+	start := time.Now()
+	client.StopWatching(context.Background())
+
+	assert.Less(t, time.Since(start), time.Second)
+}

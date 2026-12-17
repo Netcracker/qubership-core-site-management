@@ -31,6 +31,7 @@ type (
 	}
 
 	multiResponseHttpExecutor struct {
+		mu                                sync.Mutex
 		responses                         map[string]*fasthttp.Response
 		isCreateSecureRequestMethodCalled bool
 		requestUrls                       []string
@@ -43,7 +44,9 @@ func (fakeHttpExecutor *fakeHttpExecutor) doRequest(_ context.Context, url strin
 	return fakeHttpExecutor.response, nil
 }
 
-func (m *multiResponseHttpExecutor) doRequest(_ context.Context, url string, _ string, _ []byte) (*fasthttp.Response, error) {
+func (m *multiResponseHttpExecutor) doRequest(_ context.Context, url, _ string, _ []byte) (*fasthttp.Response, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.isCreateSecureRequestMethodCalled = true
 	m.requestUrls = append(m.requestUrls, url)
 	if response, ok := m.responses[url]; ok {
@@ -65,6 +68,8 @@ func newMultiResponseHttpExecutor() *multiResponseHttpExecutor {
 }
 
 func (m *multiResponseHttpExecutor) addResponse(url string, responseBody interface{}, httpCode int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	response := fasthttp.AcquireResponse()
 	responseByte, _ := json.Marshal(responseBody)
 	response.SetBody(responseByte)
@@ -935,7 +940,7 @@ type flakyHttpExecutor struct {
 	calls    int
 }
 
-func (e *flakyHttpExecutor) doRequest(_ context.Context, _ string, _ string, _ []byte) (*fasthttp.Response, error) {
+func (e *flakyHttpExecutor) doRequest(_ context.Context, _, _ string, _ []byte) (*fasthttp.Response, error) {
 	e.calls++
 	resp := fasthttp.AcquireResponse()
 	if e.calls <= e.failures {
@@ -961,6 +966,30 @@ func TestPerformRequestWithRetry_RecoversQuicklyAfterShortOutage(t *testing.T) {
 	assert.Less(t, time.Since(start), 3*time.Second)
 }
 
+type failingHttpExecutor struct {
+	calls int
+}
+
+func (e *failingHttpExecutor) doRequest(_ context.Context, _, _ string, _ []byte) (*fasthttp.Response, error) {
+	e.calls++
+	return nil, assert.AnError
+}
+
+func TestPerformRequestWithRetry_ReturnsLastErrorWhenRetriesExhausted(t *testing.T) {
+	previous := attempts
+	attempts = 3
+	t.Cleanup(func() { attempts = previous })
+
+	executor := &failingHttpExecutor{}
+	client := &PaasMediationClient{httpExecutor: executor}
+	var result []domain.Route
+
+	err := client.performRequestWithRetry(context.Background(), "http://paas-mediation:8080/x", fasthttp.MethodGet, nil, fasthttp.StatusOK, &result)
+
+	require.Error(t, err)
+	assert.Equal(t, 3, executor.calls)
+}
+
 // slowHttpExecutor answers every request with an empty list after delay, or with 404 for the urls in notFound.
 type slowHttpExecutor struct {
 	delay    time.Duration
@@ -969,7 +998,7 @@ type slowHttpExecutor struct {
 	urls     []string
 }
 
-func (e *slowHttpExecutor) doRequest(_ context.Context, url string, _ string, _ []byte) (*fasthttp.Response, error) {
+func (e *slowHttpExecutor) doRequest(_ context.Context, url, _ string, _ []byte) (*fasthttp.Response, error) {
 	e.mu.Lock()
 	e.urls = append(e.urls, url)
 	e.mu.Unlock()

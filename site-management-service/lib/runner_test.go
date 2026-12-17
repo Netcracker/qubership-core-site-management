@@ -9,6 +9,7 @@ import (
 )
 
 func TestGetPaasMediationUrl_DefaultsToPaasMediationService(t *testing.T) {
+	t.Setenv("PAAS_MEDIATION_ADDRESS", "")
 	configloader.Init(configloader.EnvPropertySource())
 
 	u, err := getPaasMediationUrl()
@@ -29,6 +30,15 @@ func TestGetPaasMediationUrl_UsesPaasMediationAddress(t *testing.T) {
 
 func TestGetPaasMediationUrl_RejectsInvalidAddress(t *testing.T) {
 	t.Setenv("PAAS_MEDIATION_ADDRESS", "http://paas mediation:8080")
+	configloader.Init(configloader.EnvPropertySource())
+
+	_, err := getPaasMediationUrl()
+
+	assert.Error(t, err)
+}
+
+func TestGetPaasMediationUrl_RejectsAddressWithoutSchemeOrHost(t *testing.T) {
+	t.Setenv("PAAS_MEDIATION_ADDRESS", "paas-mediation:8080")
 	configloader.Init(configloader.EnvPropertySource())
 
 	_, err := getPaasMediationUrl()

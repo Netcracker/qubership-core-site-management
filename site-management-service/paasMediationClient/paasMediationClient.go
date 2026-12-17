@@ -87,7 +87,6 @@ const (
 	servicesString           string = "services"
 	ProjectTypeConfigMapName string = "baseline-version"
 	TMConfigsConfigmapName   string = "tenant-manager-configs"
-	attempts                 int    = 17
 	attemptsWs               int    = 10
 	attemptsInit             int    = 5
 	retryInitialDelay               = 200 * time.Millisecond
@@ -95,6 +94,9 @@ const (
 	sleepWs                         = 2 * time.Minute
 	sleepInit                       = 1 * time.Second
 )
+
+// attempts is a var so tests can shrink the retry budget. Production keeps the full budget.
+var attempts = 17
 
 var httpRouteAdapter = makeRouteAdapter(
 	func(data []byte) (*gatewayv1.HTTPRoute, error) {
@@ -1038,7 +1040,7 @@ func (c *PaasMediationClient) performRequest(ctx context.Context, url, method st
 func (c *PaasMediationClient) performRequestWithRetry(ctx context.Context, url, method string, body []byte, code int, responseBody interface{}) error {
 	var err error
 	for i := attempts; i > 0; i-- {
-		err := c.performRequest(ctx, url, method, body, code, responseBody)
+		err = c.performRequest(ctx, url, method, body, code, responseBody)
 		if err == nil {
 			return nil
 		}

@@ -216,7 +216,15 @@ func registerShutdownHook(hook func()) {
 const defaultPaasMediationURL = "http://paas-mediation:8080"
 
 func getPaasMediationUrl() (*url.URL, error) {
-	return url.Parse(configloader.GetOrDefaultString("paas.mediation.address", defaultPaasMediationURL))
+	raw := configloader.GetOrDefaultString("paas.mediation.address", defaultPaasMediationURL)
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	if u.Scheme == "" || u.Host == "" {
+		return nil, fmt.Errorf("paas.mediation.address must include scheme and host, got %q", raw)
+	}
+	return u, nil
 }
 
 // added in order to save backport compatibility with releases 6.42 and below

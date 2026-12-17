@@ -14,6 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/netcracker/qubership-core-lib-go/v3/configloader"
+	"github.com/netcracker/qubership-core-lib-go/v3/context-propagation/ctxmanager"
 	"github.com/netcracker/qubership-core-lib-go/v3/security"
 	"github.com/netcracker/qubership-core-lib-go/v3/security/rest"
 	"github.com/netcracker/qubership-core-lib-go/v3/security/tokensource"
@@ -348,6 +349,50 @@ func paasMediationServer(t *testing.T, acceptedAuth string) (url.URL, *[]http.He
 func newExecutor(t *testing.T, mode security.M2MAuthMode) *defaultWebsocketExecutor {
 	t.Setenv(security.M2MAuthModeEnv, string(mode))
 	return &defaultWebsocketExecutor{m2mRequestSender: rest.NewM2MRequestSender()}
+}
+
+type wsHandshakeContextKey struct{}
+
+type wsHandshakeContextObject struct{}
+
+func (wsHandshakeContextObject) Serialize() (map[string]string, error) {
+	return map[string]string{
+		"Authorization": "Bearer from-context",
+		"X-Request-Id":  "ctx-req",
+	}, nil
+}
+
+type wsHandshakeContextProvider struct{}
+
+func (wsHandshakeContextProvider) Provide(ctx context.Context, _ map[string]interface{}) context.Context {
+	return ctx
+}
+
+func (wsHandshakeContextProvider) InitLevel() int { return 0 }
+
+func (wsHandshakeContextProvider) ContextName() string { return "ws-handshake-test" }
+
+func (wsHandshakeContextProvider) Set(ctx context.Context, object interface{}) (context.Context, error) {
+	return context.WithValue(ctx, wsHandshakeContextKey{}, object), nil
+}
+
+func (wsHandshakeContextProvider) Get(ctx context.Context) interface{} {
+	return ctx.Value(wsHandshakeContextKey{})
+}
+
+func TestDefaultWebsocketExecutor_PropagatesContextHeadersAndKeepsAuthorization(t *testing.T) {
+	ctxmanager.RegisterSingle(wsHandshakeContextProvider{})
+	ctx, err := ctxmanager.SetContextObject(context.Background(), "ws-handshake-test", wsHandshakeContextObject{})
+	require.NoError(t, err)
+	target, gotHeaders := paasMediationServer(t, "Bearer legacy-token")
+
+	conn, _, err := newExecutor(t, security.M2MAuthModeLegacy).connect(ctx, target)
+
+	require.NoError(t, err)
+	conn.Close()
+	require.Len(t, *gotHeaders, 1)
+	assert.Equal(t, "Bearer legacy-token", (*gotHeaders)[0].Get("Authorization"))
+	assert.Equal(t, "ctx-req", (*gotHeaders)[0].Get("X-Request-Id"))
 }
 
 func TestDefaultWebsocketExecutor_DialsWithM2MToken(t *testing.T) {
