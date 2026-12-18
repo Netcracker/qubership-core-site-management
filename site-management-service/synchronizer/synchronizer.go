@@ -50,8 +50,32 @@ type (
 	RoutesGetter   func(ctx context.Context, namespace string, filter func(*mdomain.Route) bool) (*[]mdomain.Route, error)
 	ServicesGetter func(ctx context.Context, namespace string, filter func(*mdomain.Service) bool) (*[]mdomain.Service, error)
 
+	routeManagerDao interface {
+		AddRouteToTenants(ctx context.Context, host, serviceName string) error
+		DeleteIfRemoved(ctx context.Context, tenantId string) error
+		DeleteRouteFromTenants(ctx context.Context, serviceName string) error
+		FindAll(ctx context.Context) (*[]domain.TenantDns, error)
+		FindByTenantId(ctx context.Context, tenantId string) (*domain.TenantDns, error)
+		FindInitInformation(ctx context.Context) (*domain.Init, error)
+		SaveTenant(ctx context.Context, tenant *domain.TenantDns) error
+		SetInitInformation(ctx context.Context, data domain.Init) error
+		Upsert(ctx context.Context, data domain.TenantDns) error
+	}
+
+	tenantManagerClient interface {
+		DeleteFromActiveTenantsCache(ctx context.Context, tenants []tm.Tenant)
+		GetActiveTenantsCache(ctx context.Context) []tm.Tenant
+		GetAllTenantsByStatus(ctx context.Context, status string) (*[]tm.Tenant, error)
+		GetTenantByExternalId(ctx context.Context, externalId string) (*tm.Tenant, error)
+		GetTenantByObjectId(ctx context.Context, objectId string) (*tm.Tenant, error)
+		StartWatching(ctx context.Context)
+		SubscribeToAll(callback func(ctx context.Context, event tm.TenantWatchEvent) error)
+		SubscribeToAllExcept(subEventType tm.TenantWatchEventType, callback func(ctx context.Context, event tm.TenantWatchEvent) error)
+		UpdateActiveTenantsCache(ctx context.Context, tenants []tm.Tenant)
+	}
+
 	Synchronizer struct {
-		dao                    *pg.RouteManagerDao
+		dao                    routeManagerDao
 		pmClient               *pmClient.PaasMediationClient
 		mailSender             *messaging.MailSender
 		autoRefreshTimeout     time.Duration
@@ -60,7 +84,7 @@ type (
 		routesGetter           RoutesGetter
 		servicesGetter         ServicesGetter
 		defaultDomainZone      string
-		tenantClient           *tm.Client
+		tenantClient           tenantManagerClient
 		platformHostname       string
 		protocol               string
 		idpFacade              IDPFacade
@@ -560,8 +584,10 @@ func (s *Synchronizer) GetAnnotatedRoutesForTenant(ctx context.Context, data *do
 		tenantData, err = s.tenantClient.GetTenantByExternalId(ctx, *data.TenantId)
 		if err == nil {
 			scheme, err = s.dao.FindByTenantId(ctx, tenantData.ObjectId)
-			if err := s.actualizeTenantStatus(ctx, scheme, tenantData.Status == domain.Active); err != nil {
-				return nil, err
+			if err == nil {
+				if err := s.actualizeTenantStatus(ctx, scheme, tenantData.Status == domain.Active); err != nil {
+					return nil, err
+				}
 			}
 		} else {
 			tenantData = &tm.Tenant{}

@@ -93,6 +93,7 @@ func (v *RouteManagerDao) FindAll(ctx context.Context) (*[]domain.TenantDns, err
 	return res.(*[]domain.TenantDns), nil
 }
 
+// FindByTenantId returns a nil tenant together with an error when the tenant is not found or the query fails.
 func (v *RouteManagerDao) FindByTenantId(ctx context.Context, tenantId string) (*domain.TenantDns, error) {
 	logger.InfoC(ctx, "Find routes by tenantId: %s", tenantId)
 	result := &domain.TenantDns{TenantId: tenantId}
