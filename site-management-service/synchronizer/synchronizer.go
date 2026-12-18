@@ -50,8 +50,32 @@ type (
 	RoutesGetter   func(ctx context.Context, namespace string, filter func(*mdomain.Route) bool) (*[]mdomain.Route, error)
 	ServicesGetter func(ctx context.Context, namespace string, filter func(*mdomain.Service) bool) (*[]mdomain.Service, error)
 
+	routeManagerDao interface {
+		AddRouteToTenants(ctx context.Context, host, serviceName string) error
+		DeleteIfRemoved(ctx context.Context, tenantId string) error
+		DeleteRouteFromTenants(ctx context.Context, serviceName string) error
+		FindAll(ctx context.Context) (*[]domain.TenantDns, error)
+		FindByTenantId(ctx context.Context, tenantId string) (*domain.TenantDns, error)
+		FindInitInformation(ctx context.Context) (*domain.Init, error)
+		SaveTenant(ctx context.Context, tenant *domain.TenantDns) error
+		SetInitInformation(ctx context.Context, data domain.Init) error
+		Upsert(ctx context.Context, data domain.TenantDns) error
+	}
+
+	tenantManagerClient interface {
+		DeleteFromActiveTenantsCache(ctx context.Context, tenants []tm.Tenant)
+		GetActiveTenantsCache(ctx context.Context) []tm.Tenant
+		GetAllTenantsByStatus(ctx context.Context, status string) (*[]tm.Tenant, error)
+		GetTenantByExternalId(ctx context.Context, externalId string) (*tm.Tenant, error)
+		GetTenantByObjectId(ctx context.Context, objectId string) (*tm.Tenant, error)
+		StartWatching(ctx context.Context)
+		SubscribeToAll(callback func(ctx context.Context, event tm.TenantWatchEvent) error)
+		SubscribeToAllExcept(subEventType tm.TenantWatchEventType, callback func(ctx context.Context, event tm.TenantWatchEvent) error)
+		UpdateActiveTenantsCache(ctx context.Context, tenants []tm.Tenant)
+	}
+
 	Synchronizer struct {
-		dao                    *pg.RouteManagerDao
+		dao                    routeManagerDao
 		pmClient               *pmClient.PaasMediationClient
 		mailSender             *messaging.MailSender
 		autoRefreshTimeout     time.Duration
@@ -60,7 +84,7 @@ type (
 		routesGetter           RoutesGetter
 		servicesGetter         ServicesGetter
 		defaultDomainZone      string
-		tenantClient           *tm.Client
+		tenantClient           tenantManagerClient
 		platformHostname       string
 		protocol               string
 		idpFacade              IDPFacade
@@ -560,8 +584,10 @@ func (s *Synchronizer) GetAnnotatedRoutesForTenant(ctx context.Context, data *do
 		tenantData, err = s.tenantClient.GetTenantByExternalId(ctx, *data.TenantId)
 		if err == nil {
 			scheme, err = s.dao.FindByTenantId(ctx, tenantData.ObjectId)
-			if err := s.actualizeTenantStatus(ctx, scheme, tenantData.Status == domain.Active); err != nil {
-				return nil, err
+			if err == nil {
+				if err := s.actualizeTenantStatus(ctx, scheme, tenantData.Status == domain.Active); err != nil {
+					return nil, err
+				}
 			}
 		} else {
 			tenantData = &tm.Tenant{}
@@ -1277,14 +1303,12 @@ func (s *Synchronizer) upsertTenantFromTM(ctx context.Context, tenant tm.Tenant)
 	}
 
 	if isActive {
-		tenantFromBase, err0 := s.FindByTenantId(ctx, tenant.ObjectId, "", false, true)
-		if err0 != nil {
-			logger.InfoC(ctx, "Searching of tenant with id %v finished with error %+v", tenant.ObjectId, err0)
-			tenantToUpdate.Sites[defaultNamespace] = make(map[string]domain.AddressList, 0)
-		} else {
-			logger.DebugC(ctx, "Tenant from base %+v", tenantFromBase)
-			tenantToUpdate.Sites = tenantFromBase.Sites
+		sites, err := s.activeTenantSites(ctx, tenant)
+		if err != nil {
+			logger.ErrorC(ctx, "Failed to get sites for tenant %s: %v", tenant.ObjectId, err)
+			return err
 		}
+		tenantToUpdate.Sites = sites
 	}
 
 	if err := s.Upsert(ctx, tenantToUpdate); err != nil {
@@ -1292,6 +1316,27 @@ func (s *Synchronizer) upsertTenantFromTM(ctx context.Context, tenant tm.Tenant)
 		return errors.New(err)
 	}
 	return nil
+}
+
+// activeTenantSites returns the sites to store for an active tenant received.
+// The baseline keeps the sites it already stores for the tenant; a composite satellite keeps its own routes and
+// drops the hosts of the baseline domain, which the baseline owns (see satelliteSites).
+func (s *Synchronizer) activeTenantSites(ctx context.Context, tenant tm.Tenant) (domain.Sites, error) {
+	if s.compositeSatelliteMode {
+		return s.satelliteSites(ctx, tenant)
+	}
+
+	tenantFromBase, err := s.FindByTenantId(ctx, tenant.ObjectId, "", false, true)
+	if err != nil {
+		if isTenantNotFoundError(err) {
+			logger.InfoC(ctx, "Searching of tenant with id %v finished with error %+v", tenant.ObjectId, err)
+			return domain.Sites{defaultNamespace: make(map[string]domain.AddressList, 0)}, nil
+		}
+		logger.ErrorC(ctx, "Failed to get sites for tenant %s: %v", tenant.ObjectId, err)
+		return nil, err
+	}
+	logger.DebugC(ctx, "Tenant from base %+v", tenantFromBase)
+	return tenantFromBase.Sites, nil
 }
 
 func (s *Synchronizer) SyncTenantsWithTM(ctx context.Context, tenantEvent tm.TenantWatchEvent) error {
