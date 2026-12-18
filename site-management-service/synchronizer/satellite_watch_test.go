@@ -122,8 +122,40 @@ func TestUpsertTenantFromTM_Satellite_NewActiveTenantGetsNoGeneratedRoutes(t *te
 	stored, err := f.dao.FindByTenantId(ctx, watchTenantId)
 	require.NoError(t, err)
 	assert.True(t, stored.Active)
-	assert.Empty(t, stored.Sites)
+	assert.Equal(t, domain.Sites{defaultNamespace: domain.Services{}}, stored.Sites)
 	assert.Zero(t, f.serviceListCalls.Load(), "the satellite must not list services to generate tenant hosts")
+}
+
+// A satellite tenant whose stored services all belonged to the baseline domain keeps an empty site, so GENERAL routes
+// are still returned by GET /api/v1/routes/{tenantId} with the default parameters.
+func TestUpsertTenantFromTM_Satellite_KeepsEmptySiteAndMergesGeneralRoutes(t *testing.T) {
+	ctx := context.Background()
+	f := newWatchFixture(t, ctx, true)
+	require.NoError(t, f.dao.Upsert(ctx, domain.TenantDns{
+		TenantId:   watchTenantId,
+		TenantName: "autotest-1",
+		DomainName: baselineDomain,
+		Active:     true,
+		Sites: domain.Sites{"default": domain.Services{
+			"public-gateway": domain.AddressList{domain.Address("https://" + baselineHost + "/")},
+		}},
+	}))
+	generalRoute := mdomain.Route{
+		Metadata: mdomain.Metadata{
+			Kind:        mdomain.RouteKindHTTP,
+			Name:        "general-service",
+			Namespace:   watchNamespace,
+			Annotations: map[string]string{"netcracker.cloud/tenant.service.tenant.id": "GENERAL"},
+		},
+		Spec: mdomain.RouteSpec{Host: "general.example", Service: mdomain.Target{Name: "general-service"}},
+	}
+	pmClient.RoutesMap(f.sync.pmClient, watchNamespace)[generalRoute.CacheKey()] = generalRoute
+
+	require.NoError(t, f.sync.upsertTenantFromTM(ctx, activeTenantEvent()))
+
+	after, err := f.sync.FindByTenantId(ctx, watchTenantId, "", true, false)
+	require.NoError(t, err)
+	assert.Equal(t, domain.AddressList{"general.example"}, after.Sites["default"]["general-service"])
 }
 
 // A route that an earlier version created on the satellite for the baseline host is deleted by the next sync pass.

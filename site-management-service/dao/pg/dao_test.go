@@ -138,6 +138,20 @@ func (suite *DaoTestSuit) TestFindByTenantId() {
 	defer truncateTables(dao.pgClient, suite.ctx)
 }
 
+// A database error while reading a tenant is returned as-is and is not reported as a missing tenant.
+func (suite *DaoTestSuit) TestFindByTenantId_ExecErrorIsReturned() {
+	sqlDB, err := sql.Open("pgx", "postgres://127.0.0.1:1/none?connect_timeout=1")
+	suite.Require().NoError(err)
+	defer sqlDB.Close()
+	dao := NewRouteManager(stubPgClient{db: bun.NewDB(sqlDB, pgdialect.New())})
+
+	actualTenant, getErr := dao.FindByTenantId(suite.ctx, "tenant-1")
+
+	assert.Nil(suite.T(), actualTenant)
+	assert.Error(suite.T(), getErr)
+	assert.NotContains(suite.T(), getErr.Error(), "is not present in database")
+}
+
 func (suite *DaoTestSuit) TestFindAllTenants() {
 	pgClient := suite.createPgClientForTest()
 	dao := NewRouteManager(pgClient)

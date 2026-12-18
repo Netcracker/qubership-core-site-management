@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/netcracker/qubership-core-site-management/site-management-service/v2/domain"
+	mdomain "github.com/netcracker/qubership-core-site-management/site-management-service/v2/paasMediationClient/domain"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -37,7 +38,7 @@ func TestSitesWithoutBaselineHosts_KeepsOtherAddressesOfAServiceThatHasSeveral(t
 	assert.Equal(t, domain.AddressList{"gateway.satellite.example"}, sites["default"]["public-gateway"])
 }
 
-func TestSitesWithoutBaselineHosts_RemovesAServiceAndASiteLeftEmpty(t *testing.T) {
+func TestSitesWithoutBaselineHosts_KeepsASiteLeftWithoutServices(t *testing.T) {
 	stored := &domain.TenantDns{Sites: domain.Sites{
 		"default": domain.Services{"public-gateway": domain.AddressList{"public-gateway." + baselineDomain}},
 		"second":  domain.Services{"app": domain.AddressList{"app.satellite.example"}},
@@ -46,8 +47,29 @@ func TestSitesWithoutBaselineHosts_RemovesAServiceAndASiteLeftEmpty(t *testing.T
 	sites, dropped := sitesWithoutBaselineHosts(stored, baselineDomain)
 
 	assert.Equal(t, 1, dropped)
-	assert.NotContains(t, sites, "default", "a site without services must not stay, it would be regenerated on a domain change")
+	assert.Contains(t, sites, "default", "the site must stay so GENERAL routes can still be merged into it")
+	assert.Empty(t, sites["default"])
 	assert.Equal(t, domain.AddressList{"app.satellite.example"}, sites["second"]["app"])
+}
+
+func TestSitesWithoutBaselineHosts_KeepsEmptySiteForGeneralRoutes(t *testing.T) {
+	stored := &domain.TenantDns{TenantId: "tenant-1", Sites: domain.Sites{
+		"default": domain.Services{"public-gateway": domain.AddressList{"public-gateway." + baselineDomain}},
+	}}
+
+	sites, dropped := sitesWithoutBaselineHosts(stored, baselineDomain)
+	assert.Equal(t, 1, dropped)
+
+	generalRoutes := []mdomain.Route{{
+		Spec: mdomain.RouteSpec{
+			Host:    "general.example",
+			Service: mdomain.Target{Name: "general-service"},
+		},
+	}}
+	merged := domain.MergeDatabaseSchemeWithGeneralRoutes(
+		&domain.TenantDns{TenantId: stored.TenantId, Sites: sites}, &generalRoutes)
+
+	assert.Equal(t, domain.AddressList{"general.example"}, merged.Sites["default"]["general-service"])
 }
 
 func TestSitesWithoutBaselineHosts_IgnoresCaseAndPort(t *testing.T) {
@@ -59,7 +81,8 @@ func TestSitesWithoutBaselineHosts_IgnoresCaseAndPort(t *testing.T) {
 	sites, dropped := sitesWithoutBaselineHosts(stored, "AUTOTEST-1-spec-core-ci-4.test.example")
 
 	assert.Equal(t, 2, dropped)
-	assert.Empty(t, sites)
+	assert.Contains(t, sites, "default")
+	assert.Empty(t, sites["default"])
 }
 
 func TestSitesWithoutBaselineHosts_DoesNotMatchALookalikeDomain(t *testing.T) {

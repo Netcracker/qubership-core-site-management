@@ -2,10 +2,12 @@ package synchronizer
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strings"
 
 	"github.com/netcracker/qubership-core-site-management/site-management-service/v2/domain"
+	"github.com/netcracker/qubership-core-site-management/site-management-service/v2/exceptions"
 	"github.com/netcracker/qubership-core-site-management/site-management-service/v2/tm"
 )
 
@@ -18,24 +20,38 @@ import (
 //
 // This is the interim guard of the composite route ownership design. It is replaced by explicit route assignment per
 // cell, where a satellite creates a tenant host only when it is assigned one.
-func (s *Synchronizer) satelliteSites(ctx context.Context, tenant tm.Tenant) domain.Sites {
+func (s *Synchronizer) satelliteSites(ctx context.Context, tenant tm.Tenant) (domain.Sites, error) {
 	stored, err := s.dao.FindByTenantId(ctx, tenant.ObjectId)
 	if err != nil {
-		logger.InfoC(ctx, "Tenant %s has no routes stored on this satellite yet: %v", tenant.ObjectId, err)
-		return domain.Sites{}
+		if isTenantNotFoundError(err) {
+			logger.InfoC(ctx, "Tenant %s has no routes stored on this satellite yet: %v", tenant.ObjectId, err)
+			return domain.Sites{defaultNamespace: domain.Services{}}, nil
+		}
+		logger.ErrorC(ctx, "Failed to find routes stored on this satellite for tenant %s: %v", tenant.ObjectId, err)
+		return nil, err
 	}
 
 	sites, dropped := sitesWithoutBaselineHosts(stored, tenant.DomainName)
+	if len(sites) == 0 {
+		sites[defaultNamespace] = domain.Services{}
+	}
 	if dropped > 0 {
 		logger.InfoC(ctx, "Satellite drops %d host(s) of the baseline domain %s from the routes of tenant %s: "+
 			"tenant hosts of the baseline domain are created by the baseline only", dropped, tenant.DomainName, tenant.ObjectId)
 	}
-	return sites
+	return sites, nil
+}
+
+// isTenantNotFoundError reports whether err means that the tenant has no row yet, as opposed to a database failure.
+func isTenantNotFoundError(err error) bool {
+	var tenantNotFound exceptions.TenantNotFoundError
+	return errors.As(err, &tenantNotFound)
 }
 
 // sitesWithoutBaselineHosts returns a copy of the stored sites without the addresses that belong to the baseline
-// domain, and the number of addresses it dropped. A service left without addresses is removed, and so is a site left
-// without services. The stored value is not changed. A nil stored tenant gives empty sites.
+// domain, and the number of addresses it dropped. A service left without addresses is removed. A site left without
+// services is kept so GENERAL routes can still be merged into it. The stored value is not changed. A nil stored
+// tenant gives empty sites.
 func sitesWithoutBaselineHosts(stored *domain.TenantDns, baselineDomain string) (domain.Sites, int) {
 	if stored == nil {
 		return domain.Sites{}, 0
@@ -45,9 +61,7 @@ func sitesWithoutBaselineHosts(stored *domain.TenantDns, baselineDomain string) 
 	dropped := 0
 	for siteName, services := range stored.Sites {
 		kept, siteDropped := servicesWithoutBaselineHosts(services, baselineDomain)
-		if len(kept) > 0 {
-			sites[siteName] = kept
-		}
+		sites[siteName] = kept
 		dropped += siteDropped
 	}
 	return sites, dropped

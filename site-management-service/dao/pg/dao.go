@@ -3,6 +3,7 @@ package pg
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 
 	pgdbaas "github.com/netcracker/qubership-core-lib-go-dbaas-postgres-client/v4"
@@ -94,17 +95,23 @@ func (v *RouteManagerDao) FindAll(ctx context.Context) (*[]domain.TenantDns, err
 
 func (v *RouteManagerDao) FindByTenantId(ctx context.Context, tenantId string) (*domain.TenantDns, error) {
 	logger.InfoC(ctx, "Find routes by tenantId: %s", tenantId)
+	result := &domain.TenantDns{TenantId: tenantId}
 	res, err := v.usingDB(ctx, func(db *bun.DB) (interface{}, error) {
-		result := &domain.TenantDns{TenantId: tenantId}
 		if err := db.NewSelect().Model(result).WherePK().Scan(ctx); err != nil {
-			logger.InfoC(ctx, "Empty result or search error: %s", err)
-			return result, exceptions.NewTenantNotFoundError(tenantId)
-		} else {
-			logger.InfoC(ctx, "Found routes by tenantId: %s, docs: %s", tenantId, result)
-			return result, nil
+			if errors.Is(err, sql.ErrNoRows) {
+				logger.InfoC(ctx, "Tenant %s is not present in database: %s", tenantId, err)
+				return result, exceptions.NewTenantNotFoundError(tenantId)
+			}
+			logger.ErrorC(ctx, "Failed to find tenant %s: %s", tenantId, err)
+			return nil, err
 		}
+		logger.InfoC(ctx, "Found routes by tenantId: %s, docs: %s", tenantId, result)
+		return result, nil
 	})
-	return res.(*domain.TenantDns), err
+	if err != nil {
+		return nil, err
+	}
+	return res.(*domain.TenantDns), nil
 }
 
 func (v *RouteManagerDao) SaveTenant(ctx context.Context, tenant *domain.TenantDns) error {
