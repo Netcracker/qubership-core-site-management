@@ -305,8 +305,8 @@ github.com/netcracker/qubership-core-lib-go-actuator-common/v2 v2.13.3 h1:T1LMzC
 github.com/netcracker/qubership-core-lib-go-actuator-common/v2 v2.13.3/go.mod h1:+9gDUYEhXe+Xl92JE81y7V8V4io8DwVvZVwgiz4sVQ8=
 github.com/netcracker/qubership-core-lib-go-dbaas-base-client/v3 v3.9.3 h1:Se65Nu86fqam7GhbmPYFXzsjj2a2p2RKJbv9LMid3TQ=
 github.com/netcracker/qubership-core-lib-go-dbaas-base-client/v3 v3.9.3/go.mod h1:OottY5JF3HDvj/mUXm3M905EzWbBlq0SIZggUZ0O4C0=
-github.com/netcracker/qubership-core-lib-go-dbaas-postgres-client/v4 v4.6.2 h1:zpaLBbIVJ4zSJeDJfwxP3p7D0WIcuweRcWayo05/H34=
-github.com/netcracker/qubership-core-lib-go-dbaas-postgres-client/v4 v4.6.2/go.mod h1:0lr98lL2ZdfC7rupE7M78YDbaRWi+yVPno4c+PtxHBU=
+github.com/netcracker/qubership-core-lib-go-dbaas-postgres-client/v4 v4.6.3 h1:p/AXDdNZNwQ2GXlNM3KAz51uAo16bw0u6U+IArqXSqk=
+github.com/netcracker/qubership-core-lib-go-dbaas-postgres-client/v4 v4.6.3/go.mod h1:t02OOOW+aS4rsmT8fr6mq2pvXaqm0oYlA8MJoLYPyZo=
 github.com/netcracker/qubership-core-lib-go-error-handling/v3 v3.8.1 h1:DAr8wTZGh5picrr1oKwCN7/N76HRx9+1eceYgpLQjOk=
 github.com/netcracker/qubership-core-lib-go-error-handling/v3 v3.8.1/go.mod h1:ZmKo44dyn5MYBv0mZgTVr6CxjZUltFraXMNudweMuYI=
 github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v2 v2.12.0 h1:3ddznkdmMxn6XfvM0TOtVw19/5GT0ILCcuIrt0yh1ko=
