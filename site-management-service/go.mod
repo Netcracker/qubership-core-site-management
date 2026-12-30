@@ -10,13 +10,13 @@ require (
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/jackc/pgx/v5 v5.14.1
 	github.com/mitchellh/hashstructure/v2 v2.0.2
-	github.com/netcracker/qubership-core-lib-go-actuator-common/v2 v2.13.2
-	github.com/netcracker/qubership-core-lib-go-dbaas-base-client/v3 v3.9.2
+	github.com/netcracker/qubership-core-lib-go-actuator-common/v2 v2.13.3
+	github.com/netcracker/qubership-core-lib-go-dbaas-base-client/v3 v3.9.3
 	github.com/netcracker/qubership-core-lib-go-dbaas-postgres-client/v4 v4.6.2
 	github.com/netcracker/qubership-core-lib-go-fiber-server-utils/v2 v2.12.0
-	github.com/netcracker/qubership-core-lib-go-rest-utils/v2 v2.13.1
-	github.com/netcracker/qubership-core-lib-go-stomp-websocket/v3 v3.7.2
-	github.com/netcracker/qubership-core-lib-go/v3 v3.16.2
+	github.com/netcracker/qubership-core-lib-go-rest-utils/v2 v2.13.2
+	github.com/netcracker/qubership-core-lib-go-stomp-websocket/v3 v3.7.3
+	github.com/netcracker/qubership-core-lib-go/v3 v3.16.3
 	github.com/smarty/assertions v1.16.0
 	github.com/stretchr/testify v1.12.1
 	github.com/swaggo/swag v1.16.6
